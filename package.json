@@ -1,0 +1,12 @@
+{
+  "name": "management-copilot",
+  "version": "1.0.0",
+  "description": "AI copilot that answers questions over your own documents with RAG and triages incoming tickets",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "Carlos Oscar Galiano Valle",
+  "license": "MIT",
+  "private": true,
+  "workspaces": ["api", "web", "packages/*"]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "@management-copilot/api",
+  "version": "1.0.0",
+  "description": "REST API for document ingestion, retrieval and ticket triage",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch --env-file=../.env src/index.ts",
+    "build": "tsc",
+    "start": "node --env-file=../.env dist/index.js"
+  },
+  "author": "Carlos Oscar Galiano Valle",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fastify": "^5.12.1",
+    "pg": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "tsx": "^4.23.12",
+    "typescript": "^7.0.2"
+  }
+}
