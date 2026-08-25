@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "tsx watch --env-file=../.env src/index.ts",
     "build": "tsc",
-    "start": "node --env-file=../.env dist/index.js"
+    "start": "node --env-file=../.env dist/index.js",
+    "migrate:create": "node-pg-migrate --envPath ../.env create",
+    "migrate:up": "node-pg-migrate --envPath ../.env up",
+    "migrate:down": "node-pg-migrate --envPath ../.env down"
   },
   "author": "Carlos Oscar Galiano Valle",
   "license": "MIT",
@@ -18,6 +21,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
+    "@types/pg": "^8.23.1",
+    "dotenv": "^17.4.2",
+    "node-pg-migrate": "^9.0.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2"
   }
