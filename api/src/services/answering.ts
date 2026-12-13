@@ -7,25 +7,39 @@ export interface Answer {
   sources: SearchResult[]
 }
 
-const NOT_FOUND = 'No encontré esa información en los documentos cargados.'
-
-function buildPrompt(question: string, chunks: SearchResult[]): string {
+export function buildAnswerPrompt(
+  question: string,
+  chunks: SearchResult[],
+): string {
   const context = chunks
     .map((chunk, i) => `[${i + 1}] ${chunk.content}`)
     .join('\n\n')
 
   return [
-    'Sos un asistente que responde preguntas sobre reglamentos y normativas.',
-    'Respondé la pregunta usando SOLAMENTE la información de los fragmentos de abajo.',
-    `Si la respuesta no está en los fragmentos, respondé exactamente: "${NOT_FOUND}"`,
-    'No inventes plazos, números ni artículos.',
-    'Citá entre corchetes el número del fragmento que usaste, por ejemplo [1].',
-    'Respondé en español, de forma breve y clara.',
+    'You answer questions about regulations and policies.',
+    'Answer using ONLY the information in the fragments below.',
+    'If the answer is not in the fragments, say that the information is not in the loaded documents.',
+    'Do not make up deadlines, numbers or articles.',
+    'Cite the number of each fragment you use in square brackets, for example [1].',
+    'Answer in the same language as the question, briefly and clearly.',
     '',
-    'FRAGMENTOS:',
+    'FRAGMENTS:',
     context,
     '',
-    `PREGUNTA: ${question}`,
+    `QUESTION: ${question}`,
+  ].join('\n')
+}
+
+// Used when retrieval finds nothing. The model only has to say so in the
+// user's language; it gets no fragments and is told not to answer, so it has
+// nothing to build an invented answer from.
+export function buildNotFoundPrompt(question: string): string {
+  return [
+    'No document fragments matched the question below.',
+    'Tell the user, in the same language as the question, that the information is not in the loaded documents.',
+    'Do not answer the question itself.',
+    '',
+    `QUESTION: ${question}`,
   ].join('\n')
 }
 
@@ -36,13 +50,11 @@ export async function answerQuestion(
 ): Promise<Answer> {
   const chunks = await searchChunks(voyage, question)
 
-  // No documents indexed yet, or nothing matched: skip the model call.
   if (chunks.length === 0) {
-    return { answer: NOT_FOUND, sources: [] }
+    const answer = await generator.generate(buildNotFoundPrompt(question))
+    return { answer, sources: [] }
   }
 
-  const prompt = buildPrompt(question, chunks)
-  const answer = await generator.generate(prompt)
-
+  const answer = await generator.generate(buildAnswerPrompt(question, chunks))
   return { answer, sources: chunks }
 }
