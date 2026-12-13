@@ -1,7 +1,7 @@
 {
-  "name": "management-copilot",
+  "name": "grounded-helpdesk",
   "version": "1.0.0",
-  "description": "AI copilot that answers questions over your own documents with RAG and triages incoming tickets",
+  "description": "AI helpdesk that answers from your own regulations with citations, and triages incoming complaints for human approval",
   "scripts": {
     "format": "prettier --write .",
     "format:check": "prettier --check .",

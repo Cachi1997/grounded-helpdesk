@@ -1,5 +1,5 @@
 {
-  "name": "@management-copilot/api",
+  "name": "@grounded-helpdesk/api",
   "version": "1.0.0",
   "description": "REST API for document ingestion, retrieval and ticket triage",
   "main": "dist/index.js",
