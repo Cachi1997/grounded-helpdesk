@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "migrate:create": "node-pg-migrate --envPath ../.env create",
     "migrate:up": "node-pg-migrate --envPath ../.env up",
-    "migrate:down": "node-pg-migrate --envPath ../.env down"
+    "migrate:down": "node-pg-migrate --envPath ../.env down",
+    "migrate:test": "node-pg-migrate --envPath ../.env -d TEST_DATABASE_URL up"
   },
   "author": "Carlos Oscar Galiano Valle",
   "license": "MIT",
