@@ -91,4 +91,22 @@ describe('ingestDocument', () => {
     )
     expect(document.rows).toEqual([{ status: 'failed' }])
   })
+
+  it('leaves no chunks behind when a later chunk fails to save', async () => {
+    // 3000 characters produce two chunks. The first vector is valid and the
+    // second one is not, so the failure happens after one chunk was written.
+    const halfBrokenProvider: EmbeddingProvider = {
+      model: 'half-broken-model',
+      async embed() {
+        return [Array(1024).fill(0.1), Array(3).fill(0.1)]
+      },
+    }
+
+    await expect(
+      ingestDocument(halfBrokenProvider, 'Falla a mitad', 'x'.repeat(3000)),
+    ).rejects.toThrow('expected 1024 dimensions')
+
+    const chunks = await pool.query('SELECT count(*)::int AS total FROM chunks')
+    expect(chunks.rows[0].total).toBe(0)
+  })
 })

@@ -26,32 +26,53 @@ export async function ingestDocument(
       'document',
     )
 
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i]
+    // The chunks and the 'ready' status are saved as one unit: either all of
+    // them are written or none is. A transaction needs every statement on the
+    // same connection, so we take one from the pool instead of pool.query.
+    // The connection is taken only now, after the call to Voyage, so it is not
+    // held idle while waiting on the network.
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
 
-      await pool.query(
-        `INSERT INTO chunks
-           (document_id, chunk_index, content, token_count, embedding, embedding_model)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          documentId,
-          chunk.index,
-          chunk.content,
-          // Estimation: roughly 4 characters per token. Used for prompt budgeting only.
-          Math.ceil(chunk.content.length / 4),
-          // pg does not know the pgvector type, so the vector travels as text.
-          JSON.stringify(vectors[i]),
-          voyage.model,
-        ],
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i]
+
+        await client.query(
+          `INSERT INTO chunks
+             (document_id, chunk_index, content, token_count, embedding, embedding_model)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            documentId,
+            chunk.index,
+            chunk.content,
+            // Estimation: roughly 4 characters per token. Used for prompt budgeting only.
+            Math.ceil(chunk.content.length / 4),
+            // pg does not know the pgvector type, so the vector travels as text.
+            JSON.stringify(vectors[i]),
+            voyage.model,
+          ],
+        )
+      }
+
+      await client.query(
+        `UPDATE documents
+         SET status = 'ready', updated_at = now()
+         WHERE id = $1`,
+        [documentId],
       )
+
+      await client.query('COMMIT')
+    } catch (error) {
+      // Undo every chunk written so far, then let the outer catch mark the
+      // document as failed.
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      // Always hand the connection back, or the pool runs out of them.
+      client.release()
     }
 
-    await pool.query(
-      `UPDATE documents
-       SET status = 'ready', updated_at = now()
-       WHERE id = $1`,
-      [documentId],
-    )
     return documentId
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
