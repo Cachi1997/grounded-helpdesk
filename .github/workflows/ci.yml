@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # A throwaway PostgreSQL with pgvector, the same image used in development.
+    # It only exists while this job runs.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: copilot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d copilot_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # There is no .env file in CI. The tests only need the database; the
+    # Voyage and Gemini keys are never used because tests run with fakes.
+    env:
+      TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/copilot_test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Type-check and build
+        run: npm run build -w api
+
+      - name: Create tables in the test database
+        run: npm run migrate:test -w api
+
+      - name: Run tests
+        run: npm test -w api

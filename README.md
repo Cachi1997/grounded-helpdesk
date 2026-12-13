@@ -1,5 +1,7 @@
 # grounded-helpdesk
 
+[![CI](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml/badge.svg)](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml)
+
 AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from. The next step is triaging incoming complaints and drafting replies for a human to approve.
 
 It grew out of work on a public-utility complaints system, where staff answer the same questions again and again by searching long regulations, and every answer has to be backed by the rule it comes from.
