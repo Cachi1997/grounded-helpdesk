@@ -1,6 +1,6 @@
 # grounded-helpdesk
 
-AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from. Next on the roadmap: triaging incoming complaints and drafting replies for a human to approve.
+AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from. The next step is triaging incoming complaints and drafting replies for a human to approve.
 
 It grew out of work on a public-utility complaints system, where staff answer the same questions again and again by searching long regulations, and every answer has to be backed by the rule it comes from.
 
@@ -14,21 +14,21 @@ It grew out of work on a public-utility complaints system, where staff answer th
 
 ```http
 POST /ask
-{ "question": "¿con cuánto tiempo tengo que avisar antes de cortar el agua?" }
+{ "question": "How much notice do I have to give before cutting off the water?" }
 ```
 
 ```json
 {
-  "answer": "Los cortes de suministro deben avisarse con 48 horas de anticipación [1]. En el caso de los cortes programados, el aviso a los usuarios debe hacerse con una anticipación no menor a 48 horas [2].",
+  "answer": "Supply cuts must be announced 48 hours in advance [1]. For scheduled cuts, users must be notified no less than 48 hours beforehand [2].",
   "sources": [
     {
-      "content": "El agua es un servicio esencial. Los cortes de suministro deben avisarse con 48 horas de anticipación.",
+      "content": "Water is an essential service. Supply cuts must be announced 48 hours in advance.",
       "documentId": "1dfd725a-ea46-4dfe-ba9e-0a332bd77dc2",
       "chunkIndex": 0,
       "distance": 0.3
     },
     {
-      "content": "ARTICULO 1. ... ARTICULO 2. Los cortes programados de suministro deben ser avisados a los usuarios con una anticipacion no menor a 48 horas. ...",
+      "content": "ARTICLE 1. ... ARTICLE 2. Users must be notified of scheduled supply cuts no less than 48 hours in advance. ...",
       "documentId": "53fb1cea-d350-4aeb-8aed-3c22d97f1670",
       "chunkIndex": 0,
       "distance": 0.43
@@ -37,7 +37,9 @@ POST /ask
 }
 ```
 
-Asked something the documents do not cover (_"how much does a cubic meter of water cost?"_), it answers _"No encontré esa información en los documentos cargados."_ instead of inventing a price.
+Asked something the documents do not cover (_"how much does a cubic meter of water cost?"_), it replies that the information is not in the loaded documents instead of inventing a price.
+
+> The example is translated for readability. The demo documents are in Spanish, and the prompt currently asks the model to answer in Spanish.
 
 ## Architecture
 
@@ -131,17 +133,6 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - The closest chunks are always sent to the model, even when none is close. The prompt handles this, but a relevance threshold would save tokens and return cleaner sources.
 - Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
-
-## Roadmap
-
-- [x] Document ingestion with chunking and embeddings
-- [x] Semantic search and grounded answers with citations
-- [x] Unit and integration tests
-- [ ] CI with GitHub Actions
-- [ ] Relevance threshold and chunking by article
-- [ ] Complaint triage: classify, prioritize, draft a reply, human approval queue
-- [ ] Web UI with streamed answers
-- [ ] Containerized API and AWS deployment (S3 for originals, RDS, Bedrock as an alternative provider)
 
 ## Tech stack
 
