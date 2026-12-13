@@ -2,17 +2,18 @@
 
 [![CI](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml/badge.svg)](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml)
 
-AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from. The next step is triaging incoming complaints and drafting replies for a human to approve.
+AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from, and triages incoming complaints: it classifies and prioritizes them and drafts a reply for a human to approve.
 
 It grew out of work on a public-utility complaints system, where staff answer the same questions again and again by searching long regulations, and every answer has to be backed by the rule it comes from.
 
-## What it does today
+## What it does
 
 - **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
+- **Triages complaints for human review.** Each complaint gets a category, a priority, the reason for both, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves, edits or rejects them.
 
-### Example
+### Asking a question
 
 ```http
 POST /ask
@@ -41,11 +42,34 @@ POST /ask
 
 Asked something the documents do not cover (_"how much does a cubic meter of water cost?"_), it replies that the information is not in the loaded documents instead of inventing a price.
 
-> The demo documents are in Spanish; their fragments are translated here for readability. Answers follow the language of the question, so this English question gets an English answer built from Spanish sources.
+### Triaging a complaint
+
+```http
+POST /tickets
+{
+  "subject": "My water was cut off without notice",
+  "body": "Yesterday morning my water was cut off and nobody warned us. I have two young kids and we have been without water for 24 hours."
+}
+```
+
+```json
+{
+  "status": "awaiting_review",
+  "category": "service_outage",
+  "priority": "high",
+  "triageReason": "The customer reports an unannounced 24-hour water outage at their home, an interruption of their own service.",
+  "draftReply": "We are very sorry for the trouble this is causing you and your family. Water is an essential service [1] whose continuity must be guaranteed [2], and scheduled cuts must be announced at least 48 hours in advance [1][2]. Complaints about lack of service must be resolved within 72 hours [2]; an agent will review your case shortly.",
+  "sources": ["...the two fragments above..."]
+}
+```
+
+The priority is `high` and not `urgent` because the outage affects one home, not a whole area. The deadlines in the draft come from the regulations, not from the model. An agent then approves the draft as is, approves an edited version, or rejects it.
+
+> The demo documents and complaints are in Spanish and are translated here for readability. Answers, reasons and drafts follow the language of the question or complaint.
 
 ## Architecture
 
-Two independent pipelines share the same embedding model:
+Three flows share the same embedding model and database:
 
 ```mermaid
 flowchart LR
@@ -63,20 +87,33 @@ flowchart LR
         H --> R["Answer + sources"]
     end
 
+    subgraph triage ["Triage · every complaint"]
+        T["POST /tickets"] --> S["Store complaint"]
+        S --> TR["Retrieve related<br/>regulation chunks"]
+        TR --> TG["Gemini: category,<br/>priority, reason, draft"]
+        TG --> V["Validate output"]
+        V --> RQ["Review queue"]
+        RQ --> AG["Agent approves,<br/>edits or rejects"]
+    end
+
     D -.-> F
+    D -.-> TR
 ```
 
-| Path                             | Responsibility                                               |
-| -------------------------------- | ------------------------------------------------------------ |
-| `api/src/index.ts`               | HTTP routes and request validation. No business logic.       |
-| `api/src/services/chunking.ts`   | Splits text into fixed-size, overlapping chunks.             |
-| `api/src/services/embeddings.ts` | `EmbeddingProvider` interface and the Voyage implementation. |
-| `api/src/services/ingestion.ts`  | Chunk, embed and store a document in one transaction.        |
-| `api/src/services/retrieval.ts`  | Embed a question and rank stored chunks by distance.         |
-| `api/src/services/generation.ts` | `TextGenerator` interface and the Gemini implementation.     |
-| `api/src/services/answering.ts`  | Retrieval + grounded prompt + generation.                    |
-| `api/migrations/`                | Database schema, managed with node-pg-migrate.               |
-| `db/init/`                       | Runs once when the database volume is created.               |
+| Path                             | Responsibility                                                    |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `api/src/index.ts`               | Starts the server; document and question routes.                  |
+| `api/src/routes/tickets.ts`      | Ticket routes, as a Fastify plugin that tests can mount alone.    |
+| `api/src/services/chunking.ts`   | Splits text into fixed-size, overlapping chunks.                  |
+| `api/src/services/embeddings.ts` | `EmbeddingProvider` interface and the Voyage implementation.      |
+| `api/src/services/ingestion.ts`  | Chunk, embed and store a document in one transaction.             |
+| `api/src/services/retrieval.ts`  | Embed a question and rank stored chunks by distance.              |
+| `api/src/services/generation.ts` | `TextGenerator` interface and the Gemini implementation.          |
+| `api/src/services/answering.ts`  | Retrieval + grounded prompt + generation.                         |
+| `api/src/services/triage.ts`     | Triage prompt, allowed categories and priorities, output parsing. |
+| `api/src/services/tickets.ts`    | Submitting, listing, approving and rejecting tickets.             |
+| `api/migrations/`                | Database schema, managed with node-pg-migrate.                    |
+| `db/init/`                       | Runs once when the database volume is created.                    |
 
 ## Design decisions
 
@@ -88,6 +125,10 @@ flowchart LR
 - **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
 - **Ingestion is all-or-nothing.** Chunks and the `ready` status are written in a single transaction, and search only reads documents marked `ready`. A failed upload never leaks partial content into answers.
 - **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
+- **A complaint is stored before any AI call.** If Voyage or Gemini fail, the ticket is kept with status `triage_failed` and the error, and `POST /tickets` still returns 201: receiving the complaint succeeded, only the automation did not.
+- **Model output is validated, never trusted.** Gemini is asked for JSON, but the response is parsed defensively, and the category and priority must belong to fixed lists, which CHECK constraints also enforce in the database. Anything else marks the ticket as failed instead of putting bad data in the queue.
+- **One model call per complaint.** Category, priority, reason and draft come back together, which saves latency and rate-limit usage compared with separate calls for classifying and drafting.
+- **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
 
 ## Getting started
 
@@ -105,27 +146,35 @@ Port 5433 avoids clashing with a PostgreSQL already installed on the default 543
 
 ### Endpoints
 
-| Method | Path         | Body                  | Returns                     |
-| ------ | ------------ | --------------------- | --------------------------- |
-| GET    | `/health`    |                       | API status                  |
-| GET    | `/health/db` |                       | Database connectivity       |
-| POST   | `/documents` | `{ "title", "text" }` | `201 { "id" }`              |
-| POST   | `/search`    | `{ "question" }`      | Closest chunks, no LLM call |
-| POST   | `/ask`       | `{ "question" }`      | `{ "answer", "sources" }`   |
+| Method | Path                   | Body                    | Returns                                                       |
+| ------ | ---------------------- | ----------------------- | ------------------------------------------------------------- |
+| GET    | `/health`              |                         | API status                                                    |
+| GET    | `/health/db`           |                         | Database connectivity                                         |
+| POST   | `/documents`           | `{ "title", "text" }`   | `201 { "id" }`                                                |
+| POST   | `/search`              | `{ "question" }`        | Closest chunks, no LLM call                                   |
+| POST   | `/ask`                 | `{ "question" }`        | `{ "answer", "sources" }`                                     |
+| POST   | `/tickets`             | `{ "subject", "body" }` | `201`, the triaged ticket                                     |
+| GET    | `/tickets?status=`     |                         | Tickets in a status, most urgent first. Default: under review |
+| GET    | `/tickets/:id`         |                         | One ticket                                                    |
+| POST   | `/tickets/:id/approve` | optional `{ "reply" }`  | Approves the draft, or the edited reply if one is sent        |
+| POST   | `/tickets/:id/reject`  | optional `{ "note" }`   | Rejects the draft                                             |
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
+
+Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `rejected`. If the automatic triage fails, the ticket goes to `triage_failed` instead.
 
 ## Tests
 
 ```bash
-npm run migrate:test -w api   # once, creates the tables in the test database
+npm run migrate:test -w api   # creates the tables in the test database
 npm test -w api
 ```
 
-- **Unit tests** for chunking: sizes, overlap, ordering, and invalid options.
-- **Integration tests** for ingestion and search, run against a real PostgreSQL test database with a fake embedding provider. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, or the ordering of the distance operator, cannot be faked meaningfully. The embedding provider is fake so tests run offline, for free, in milliseconds.
+- **Unit tests** for chunking and for parsing model output: malformed JSON, invented categories and missing fields are all rejected.
+- **Integration tests** for ingestion, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
+- **Route tests** mount the ticket routes on their own and send requests in memory with Fastify's `inject()`, checking validation, 404 and 409 responses.
 
-The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your documents. Docker must be running.
+The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your data. Docker must be running.
 
 > The scripts in `db/init/` only run when the volume is first created. If your volume predates the test database, create it once with `docker compose exec db createdb -U <POSTGRES_USER> copilot_test`.
 
@@ -133,10 +182,14 @@ The test database (`copilot_test`) is separate from the development one, so runn
 
 - Accepts plain text only. There is no PDF or DOCX upload yet.
 - No authentication.
+- Triage runs inside the request, so `POST /tickets` takes a few seconds. A job queue would let it return immediately.
+- Categories and the priority guide are written for a public utility. Other domains would need them configurable.
+- Approving a reply records it but does not send it to the customer.
+- Tickets that fail triage are handled manually; there is no retry endpoint yet.
 - The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
 - Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 
 ## Tech stack
 
-TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker Compose
+TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker Compose · GitHub Actions

@@ -1,5 +1,6 @@
 import Fastify from 'fastify'
 import { pool } from './db.js'
+import { ticketRoutes } from './routes/tickets.js'
 import { answerQuestion } from './services/answering.js'
 import { createVoyageEmbeddingProvider } from './services/embeddings.js'
 import { createGeminiTextGenerator } from './services/generation.js'
@@ -87,6 +88,8 @@ fastify.post<{ Body: { question: string } }>(
     return answerQuestion(voyage, generator, question)
   },
 )
+
+fastify.register(ticketRoutes, { voyage, generator })
 
 fastify.listen({ port: 3001, host: '0.0.0.0' }, (err, address) => {
   if (err) {
