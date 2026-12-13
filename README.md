@@ -83,6 +83,7 @@ flowchart LR
 - **No approximate index yet.** HNSW and IVFFlat trade accuracy for speed. With a few thousand chunks an exact scan takes milliseconds, so there is nothing to gain yet. The index comes when the data volume justifies it.
 - **Fixed-size chunks as a baseline.** 2,000 characters with a 200-character overlap, so text cut at a boundary is repeated at the start of the next chunk and short sentences stay intact. Splitting by article is planned, since regulations have that structure built in.
 - **The prompt is the guardrail.** The model is told to answer only from the supplied fragments, to cite them, and to say so when the answer is missing. If retrieval returns nothing, the model gets no fragments and is only asked to tell the user, in their language, that nothing was found.
+- **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
 - **Ingestion is all-or-nothing.** Chunks and the `ready` status are written in a single transaction, and search only reads documents marked `ready`. A failed upload never leaks partial content into answers.
 - **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
 
@@ -110,7 +111,7 @@ Port 5433 avoids clashing with a PostgreSQL already installed on the default 543
 | POST   | `/search`    | `{ "question" }`      | Closest chunks, no LLM call |
 | POST   | `/ask`       | `{ "question" }`      | `{ "answer", "sources" }`   |
 
-`/search` is useful for debugging: it shows exactly which chunks `/ask` would send to the model.
+`/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
 
 ## Tests
 
@@ -130,7 +131,7 @@ The test database (`copilot_test`) is separate from the development one, so runn
 
 - Accepts plain text only. There is no PDF or DOCX upload yet.
 - No authentication.
-- The closest chunks are always sent to the model, even when none is close. The prompt handles this, but a relevance threshold would save tokens and return cleaner sources.
+- The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
 - Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 

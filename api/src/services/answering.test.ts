@@ -12,6 +12,15 @@ const fakeEmbeddings: EmbeddingProvider = {
   },
 }
 
+// Vectors with half their numbers flipped sit at distance 1 from the question,
+// far beyond the relevance threshold.
+const unrelatedEmbeddings: EmbeddingProvider = {
+  model: 'fake-embedding-model',
+  async embed(texts) {
+    return texts.map(() => [...Array(512).fill(0.1), ...Array(512).fill(-0.1)])
+  },
+}
+
 // Stand-in for Gemini: remembers every prompt it receives and always replies
 // with the same text, so tests can inspect what would have been sent.
 function recordingGenerator() {
@@ -73,5 +82,44 @@ describe('answerQuestion', () => {
     expect(prompts).toHaveLength(1)
     expect(prompts[0]).toContain('Do not answer the question itself.')
     expect(prompts[0]).not.toContain('FRAGMENTS:')
+  })
+
+  it('leaves out fragments farther than the relevance threshold', async () => {
+    await ingestDocument(fakeEmbeddings, 'Close', 'Fragment about water cuts.')
+    await ingestDocument(
+      unrelatedEmbeddings,
+      'Far',
+      'Fragment about something else.',
+    )
+    const { generator, prompts } = recordingGenerator()
+
+    const result = await answerQuestion(
+      fakeEmbeddings,
+      generator,
+      'How much notice is needed?',
+    )
+
+    expect(result.sources.map((s) => s.content)).toEqual([
+      'Fragment about water cuts.',
+    ])
+    expect(prompts[0]).not.toContain('Fragment about something else.')
+  })
+
+  it('treats a question with only distant fragments as not found', async () => {
+    await ingestDocument(
+      unrelatedEmbeddings,
+      'Far',
+      'Fragment about something else.',
+    )
+    const { generator, prompts } = recordingGenerator()
+
+    const result = await answerQuestion(
+      fakeEmbeddings,
+      generator,
+      'How much does water cost?',
+    )
+
+    expect(result.sources).toEqual([])
+    expect(prompts[0]).toContain('Do not answer the question itself.')
   })
 })

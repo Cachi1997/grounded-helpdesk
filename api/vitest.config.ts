@@ -10,6 +10,9 @@ if (existsSync(envFile)) {
 
 export default defineConfig({
   test: {
+    // Only the TypeScript sources. Without this, Vitest also runs the compiled
+    // copies that `npm run build` leaves in dist/, which can be out of date.
+    include: ['src/**/*.test.ts'],
     // Tests that touch the database use a separate one, so running them never
     // wipes the documents loaded for development.
     env: {
