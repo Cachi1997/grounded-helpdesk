@@ -17,7 +17,9 @@ const fakeGenerator: TextGenerator = {
   async generate() {
     return JSON.stringify({
       category: 'billing',
-      priority: 'medium',
+      service_interrupted: false,
+      affected_scope: 'single_customer',
+      health_or_safety_risk: false,
       reason: 'The customer disputes a charge.',
       reply: 'We will review your bill.',
     })
@@ -119,5 +121,45 @@ describe('ticket routes', () => {
     })
 
     expect(second.statusCode).toBe(409)
+  })
+
+  it('lets an agent change the priority with a note', async () => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/priority`,
+      payload: { priority: 'urgent', note: 'Charged twice to a hospital.' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({
+      priority: 'urgent',
+      suggestedPriority: 'medium',
+    })
+  })
+
+  it('requires a note to change the priority', async () => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/priority`,
+      payload: { priority: 'urgent' },
+    })
+
+    expect(response.statusCode).toBe(400)
+  })
+
+  it('rejects a priority that is not on the list', async () => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/priority`,
+      payload: { priority: 'critical', note: 'Very bad.' },
+    })
+
+    expect(response.statusCode).toBe(400)
   })
 })

@@ -11,7 +11,7 @@ It grew out of work on a public-utility complaints system, where staff answer th
 - **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
-- **Triages complaints for human review.** Each complaint gets a category, a priority, the reason for both, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves, edits or rejects them.
+- **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves, edits or rejects them.
 
 ### Asking a question
 
@@ -56,14 +56,21 @@ POST /tickets
 {
   "status": "awaiting_review",
   "category": "service_outage",
+  "serviceInterrupted": true,
+  "affectedScope": "single_customer",
+  "healthOrSafetyRisk": false,
+  "suggestedPriority": "high",
+  "priorityRule": "customer_outage",
   "priority": "high",
-  "triageReason": "The customer reports an unannounced 24-hour water outage at their home, an interruption of their own service.",
+  "triageReason": "Classified as a service outage because the customer reports no water at their home for 24 hours without notice, with no neighbours affected and no concrete risk to health or safety.",
   "draftReply": "We are very sorry for the trouble this is causing you and your family. Water is an essential service [1] whose continuity must be guaranteed [2], and scheduled cuts must be announced at least 48 hours in advance [1][2]. Complaints about lack of service must be resolved within 72 hours [2]; an agent will review your case shortly.",
   "sources": ["...the two fragments above..."]
 }
 ```
 
-The priority is `high` and not `urgent` because the outage affects one home, not a whole area. The deadlines in the draft come from the regulations, not from the model. An agent then approves the draft as is, approves an edited version, or rejects it.
+The model only reported the facts. The priority came from the rules in code: the service is interrupted for one customer, so it is `high`. The same complaint from a whole neighbourhood comes back with `affectedScope: "area"` and becomes `urgent`. The deadlines in the draft come from the regulations, not from the model.
+
+An agent then approves the draft as is, approves an edited version, or rejects it, and can change the priority with a note explaining why.
 
 > The demo documents and complaints are in Spanish and are translated here for readability. Answers, reasons and drafts follow the language of the question or complaint.
 
@@ -90,9 +97,10 @@ flowchart LR
     subgraph triage ["Triage · every complaint"]
         T["POST /tickets"] --> S["Store complaint"]
         S --> TR["Retrieve related<br/>regulation chunks"]
-        TR --> TG["Gemini: category,<br/>priority, reason, draft"]
+        TR --> TG["Gemini: category,<br/>facts, reason, draft"]
         TG --> V["Validate output"]
-        V --> RQ["Review queue"]
+        V --> P["Priority rules<br/>in code"]
+        P --> RQ["Review queue"]
         RQ --> AG["Agent approves,<br/>edits or rejects"]
     end
 
@@ -127,7 +135,9 @@ flowchart LR
 - **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
 - **A complaint is stored before any AI call.** If Voyage or Gemini fail, the ticket is kept with status `triage_failed` and the error, and `POST /tickets` still returns 201: receiving the complaint succeeded, only the automation did not.
 - **Model output is validated, never trusted.** Gemini is asked for JSON, but the response is parsed defensively, and the category and priority must belong to fixed lists, which CHECK constraints also enforce in the database. Anything else marks the ticket as failed instead of putting bad data in the queue.
-- **One model call per complaint.** Category, priority, reason and draft come back together, which saves latency and rate-limit usage compared with separate calls for classifying and drafting.
+- **The model reads facts; code decides the priority.** Gemini answers narrow questions (is the service interrupted? one customer or a whole area? is there a concrete risk to health or safety?), and a plain function turns those answers into a priority. The same facts always give the same priority, the policy is unit-tested case by case, and every ticket stores the facts and the name of the rule that was applied, so its place in the queue can be explained. Changing the policy means changing tested code, not rewording a prompt.
+- **Agents can override the priority, but must say why.** The override needs a note, and the suggested priority and its rule are kept next to the new one.
+- **One model call per complaint.** Category, facts, reason and draft come back together, which saves latency and rate-limit usage compared with separate calls for classifying and drafting.
 - **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
 
 ## Getting started
@@ -146,18 +156,19 @@ Port 5433 avoids clashing with a PostgreSQL already installed on the default 543
 
 ### Endpoints
 
-| Method | Path                   | Body                    | Returns                                                       |
-| ------ | ---------------------- | ----------------------- | ------------------------------------------------------------- |
-| GET    | `/health`              |                         | API status                                                    |
-| GET    | `/health/db`           |                         | Database connectivity                                         |
-| POST   | `/documents`           | `{ "title", "text" }`   | `201 { "id" }`                                                |
-| POST   | `/search`              | `{ "question" }`        | Closest chunks, no LLM call                                   |
-| POST   | `/ask`                 | `{ "question" }`        | `{ "answer", "sources" }`                                     |
-| POST   | `/tickets`             | `{ "subject", "body" }` | `201`, the triaged ticket                                     |
-| GET    | `/tickets?status=`     |                         | Tickets in a status, most urgent first. Default: under review |
-| GET    | `/tickets/:id`         |                         | One ticket                                                    |
-| POST   | `/tickets/:id/approve` | optional `{ "reply" }`  | Approves the draft, or the edited reply if one is sent        |
-| POST   | `/tickets/:id/reject`  | optional `{ "note" }`   | Rejects the draft                                             |
+| Method | Path                    | Body                     | Returns                                                       |
+| ------ | ----------------------- | ------------------------ | ------------------------------------------------------------- |
+| GET    | `/health`               |                          | API status                                                    |
+| GET    | `/health/db`            |                          | Database connectivity                                         |
+| POST   | `/documents`            | `{ "title", "text" }`    | `201 { "id" }`                                                |
+| POST   | `/search`               | `{ "question" }`         | Closest chunks, no LLM call                                   |
+| POST   | `/ask`                  | `{ "question" }`         | `{ "answer", "sources" }`                                     |
+| POST   | `/tickets`              | `{ "subject", "body" }`  | `201`, the triaged ticket                                     |
+| GET    | `/tickets?status=`      |                          | Tickets in a status, most urgent first. Default: under review |
+| GET    | `/tickets/:id`          |                          | One ticket                                                    |
+| POST   | `/tickets/:id/priority` | `{ "priority", "note" }` | Overrides the computed priority                               |
+| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`   | Approves the draft, or the edited reply if one is sent        |
+| POST   | `/tickets/:id/reject`   | optional `{ "note" }`    | Rejects the draft                                             |
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
 
@@ -170,7 +181,7 @@ npm run migrate:test -w api   # creates the tables in the test database
 npm test -w api
 ```
 
-- **Unit tests** for chunking and for parsing model output: malformed JSON, invented categories and missing fields are all rejected.
+- **Unit tests** for chunking, for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
 - **Integration tests** for ingestion, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
 - **Route tests** mount the ticket routes on their own and send requests in memory with Fastify's `inject()`, checking validation, 404 and 409 responses.
 
@@ -183,7 +194,7 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - Accepts plain text only. There is no PDF or DOCX upload yet.
 - No authentication.
 - Triage runs inside the request, so `POST /tickets` takes a few seconds. A job queue would let it return immediately.
-- Categories and the priority guide are written for a public utility. Other domains would need them configurable.
+- Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
 - Tickets that fail triage are handled manually; there is no retry endpoint yet.
 - The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.

@@ -5,6 +5,7 @@ import type { TextGenerator } from './generation.js'
 import { ingestDocument } from './ingestion.js'
 import {
   approveTicket,
+  changePriority,
   getTicket,
   listTickets,
   rejectTicket,
@@ -19,15 +20,25 @@ const fakeEmbeddings: EmbeddingProvider = {
   },
 }
 
-// What a well-behaved model would return.
-function triageJson(overrides: Record<string, string> = {}): string {
+// What a well-behaved model would return: one customer without service.
+function triageJson(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     category: 'service_outage',
-    priority: 'high',
+    service_interrupted: true,
+    affected_scope: 'single_customer',
+    health_or_safety_risk: false,
     reason: 'No water at the customer address.',
     reply: 'Cuts must be announced 48 hours in advance [1].',
     ...overrides,
   })
+}
+
+// Facts that the priority rules turn into each priority.
+const factsFor = {
+  urgent: { health_or_safety_risk: true },
+  high: { service_interrupted: true },
+  medium: { category: 'billing', service_interrupted: false },
+  low: { category: 'other', service_interrupted: false },
 }
 
 // Stand-in for Gemini that always gives the same answer.
@@ -47,10 +58,13 @@ const unreachableGenerator: TextGenerator = {
   },
 }
 
-async function submitWithPriority(subject: string, priority: string) {
+async function submitWithPriority(
+  subject: string,
+  priority: keyof typeof factsFor,
+) {
   return submitTicket(
     fakeEmbeddings,
-    generatorReplying(triageJson({ priority })),
+    generatorReplying(triageJson(factsFor[priority])),
     subject,
     'Complaint body',
   )
@@ -84,7 +98,13 @@ describe('submitTicket', () => {
       body: 'They cut my water without notice.',
       status: 'awaiting_review',
       category: 'service_outage',
+      serviceInterrupted: true,
+      affectedScope: 'single_customer',
+      healthOrSafetyRisk: false,
+      suggestedPriority: 'high',
+      priorityRule: 'customer_outage',
       priority: 'high',
+      priorityNote: null,
       triageReason: 'No water at the customer address.',
       draftReply: 'Cuts must be announced 48 hours in advance [1].',
       errorMessage: null,
@@ -200,5 +220,44 @@ describe('reviewing a ticket', () => {
 
     expect(await approveTicket(missing)).toBeNull()
     expect(await rejectTicket(missing)).toBeNull()
+  })
+})
+
+describe('changePriority', () => {
+  it('overrides the priority and keeps the suggestion for audit', async () => {
+    const { id } = await submitWithPriority('No water', 'high')
+
+    const ticket = await changePriority(
+      id,
+      'urgent',
+      'The address is a hospital.',
+    )
+
+    expect(ticket).toMatchObject({
+      priority: 'urgent',
+      priorityNote: 'The address is a hospital.',
+      suggestedPriority: 'high',
+      priorityRule: 'customer_outage',
+    })
+  })
+
+  it('moves the ticket to its new place in the queue', async () => {
+    await submitWithPriority('First high', 'high')
+    const { id } = await submitWithPriority('Second high', 'high')
+
+    await changePriority(id, 'urgent', 'Reported by several neighbours.')
+
+    expect(
+      (await listTickets('awaiting_review')).map((t) => t.subject),
+    ).toEqual(['Second high', 'First high'])
+  })
+
+  it('refuses to change a ticket that was already reviewed', async () => {
+    const { id } = await submitWithPriority('No water', 'high')
+    await approveTicket(id)
+
+    await expect(changePriority(id, 'low', 'Too late.')).rejects.toThrow(
+      TicketStateError,
+    )
   })
 })

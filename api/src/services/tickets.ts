@@ -5,10 +5,13 @@ import type { TextGenerator } from './generation.js'
 import { searchChunks, type SearchResult } from './retrieval.js'
 import {
   buildTriagePrompt,
+  computePriority,
   parseTriageResult,
   PRIORITIES,
+  type AffectedScope,
   type Category,
   type Priority,
+  type PriorityRule,
 } from './triage.js'
 
 export const STATUSES = [
@@ -26,7 +29,17 @@ export interface Ticket {
   body: string
   status: TicketStatus
   category: Category | null
+  // Facts the model read from the complaint.
+  serviceInterrupted: boolean | null
+  affectedScope: AffectedScope | null
+  healthOrSafetyRisk: boolean | null
+  // What the rules computed from those facts, and which rule applied.
+  suggestedPriority: Priority | null
+  priorityRule: PriorityRule | null
+  // The priority the queue uses. Starts as the suggestion; an agent can change
+  // it, explaining why in priorityNote.
   priority: Priority | null
+  priorityNote: string | null
   triageReason: string | null
   draftReply: string | null
   sources: SearchResult[]
@@ -48,7 +61,13 @@ function toTicket(row: Record<string, any>): Ticket {
     body: row.body,
     status: row.status,
     category: row.category,
+    serviceInterrupted: row.service_interrupted,
+    affectedScope: row.affected_scope,
+    healthOrSafetyRisk: row.health_or_safety_risk,
+    suggestedPriority: row.suggested_priority,
+    priorityRule: row.priority_rule,
     priority: row.priority,
+    priorityNote: row.priority_note,
     triageReason: row.triage_reason,
     draftReply: row.draft_reply,
     sources: row.sources,
@@ -82,22 +101,32 @@ export async function submitTicket(
       buildTriagePrompt(subject, body, chunks),
     )
     const triage = parseTriageResult(response)
+    const { priority, rule } = computePriority(triage.category, triage.facts)
 
     const updated = await pool.query(
       `UPDATE tickets
        SET status = 'awaiting_review',
            category = $2,
-           priority = $3,
-           triage_reason = $4,
-           draft_reply = $5,
-           sources = $6,
+           service_interrupted = $3,
+           affected_scope = $4,
+           health_or_safety_risk = $5,
+           suggested_priority = $6,
+           priority = $6,
+           priority_rule = $7,
+           triage_reason = $8,
+           draft_reply = $9,
+           sources = $10,
            updated_at = now()
        WHERE id = $1
        RETURNING *`,
       [
         id,
         triage.category,
-        triage.priority,
+        triage.facts.serviceInterrupted,
+        triage.facts.affectedScope,
+        triage.facts.healthOrSafetyRisk,
+        priority,
+        rule,
         triage.reason,
         triage.reply,
         JSON.stringify(chunks),
@@ -172,6 +201,25 @@ export async function rejectTicket(
      WHERE id = $1 AND status = 'awaiting_review'
      RETURNING *`,
     [id, note ?? null],
+  )
+  if (result.rows.length > 0) return toTicket(result.rows[0])
+  return explainReviewFailure(id)
+}
+
+// Lets an agent override the computed priority, for example when they know
+// something the complaint did not say. The note is required so every override
+// leaves a reason; the suggested priority and its rule are kept for audit.
+export async function changePriority(
+  id: string,
+  priority: Priority,
+  note: string,
+): Promise<Ticket | null> {
+  const result = await pool.query(
+    `UPDATE tickets
+     SET priority = $2, priority_note = $3, updated_at = now()
+     WHERE id = $1 AND status = 'awaiting_review'
+     RETURNING *`,
+    [id, priority, note],
   )
   if (result.rows.length > 0) return toTicket(result.rows[0])
   return explainReviewFailure(id)

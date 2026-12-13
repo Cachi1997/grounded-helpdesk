@@ -3,6 +3,7 @@ import type { EmbeddingProvider } from '../services/embeddings.js'
 import type { TextGenerator } from '../services/generation.js'
 import {
   approveTicket,
+  changePriority,
   getTicket,
   listTickets,
   rejectTicket,
@@ -11,6 +12,7 @@ import {
   TicketStateError,
   type TicketStatus,
 } from '../services/tickets.js'
+import { PRIORITIES, type Priority } from '../services/triage.js'
 
 export interface TicketRoutesOptions {
   voyage: EmbeddingProvider
@@ -83,6 +85,44 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
       const ticket = await getTicket(req.params.id)
       if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
       return ticket
+    },
+  )
+
+  // Overrides the computed priority. The note is required so every change
+  // leaves a reason.
+  fastify.post<{
+    Params: { id: string }
+    Body: { priority: Priority; note: string }
+  }>(
+    '/tickets/:id/priority',
+    {
+      schema: {
+        params: idParams,
+        body: {
+          type: 'object',
+          required: ['priority', 'note'],
+          properties: {
+            priority: { type: 'string', enum: PRIORITIES },
+            note: { type: 'string', minLength: 1 },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const ticket = await changePriority(
+          req.params.id,
+          req.body.priority,
+          req.body.note,
+        )
+        if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
+        return ticket
+      } catch (error) {
+        if (error instanceof TicketStateError) {
+          return reply.code(409).send({ error: error.message })
+        }
+        throw error
+      }
     },
   )
 
