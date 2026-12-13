@@ -1,7 +1,10 @@
 import Fastify from 'fastify'
 import { pool } from './db.js'
+import { answerQuestion } from './services/answering.js'
 import { createVoyageEmbeddingProvider } from './services/embeddings.js'
+import { createGeminiTextGenerator } from './services/generation.js'
 import { ingestDocument } from './services/ingestion.js'
+import { searchChunks } from './services/retrieval.js'
 
 const fastify = Fastify({
   logger: true,
@@ -12,6 +15,12 @@ if (!voyageKey) {
   throw new Error('VOYAGE_API_KEY is not set')
 }
 const voyage = createVoyageEmbeddingProvider(voyageKey)
+
+const geminiKey = process.env.GEMINI_API_KEY
+if (!geminiKey) {
+  throw new Error('GEMINI_API_KEY is not set')
+}
+const generator = createGeminiTextGenerator(geminiKey)
 
 fastify.get('/health', async () => ({ status: 'ok' }))
 fastify.get('/health/db', async () => {
@@ -37,6 +46,45 @@ fastify.post<{ Body: { title: string; text: string } }>(
     const { title, text } = req.body
     const documentId = await ingestDocument(voyage, title, text)
     return reply.code(201).send({ id: documentId })
+  },
+)
+
+fastify.post<{ Body: { question: string } }>(
+  '/search',
+  {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+  },
+  async (req, reply) => {
+    const { question } = req.body
+    const results = await searchChunks(voyage, question)
+    return { results }
+  },
+)
+
+fastify.post<{ Body: { question: string } }>(
+  '/ask',
+  {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['question'],
+        properties: {
+          question: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+  },
+  async (req) => {
+    const { question } = req.body
+    return answerQuestion(voyage, generator, question)
   },
 )
 
