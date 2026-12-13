@@ -1,0 +1,148 @@
+# grounded-helpdesk
+
+AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from. Next on the roadmap: triaging incoming complaints and drafting replies for a human to approve.
+
+It grew out of work on a public-utility complaints system, where staff answer the same questions again and again by searching long regulations, and every answer has to be backed by the rule it comes from.
+
+## What it does today
+
+- **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
+- **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
+- **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
+
+### Example
+
+```http
+POST /ask
+{ "question": "¿con cuánto tiempo tengo que avisar antes de cortar el agua?" }
+```
+
+```json
+{
+  "answer": "Los cortes de suministro deben avisarse con 48 horas de anticipación [1]. En el caso de los cortes programados, el aviso a los usuarios debe hacerse con una anticipación no menor a 48 horas [2].",
+  "sources": [
+    {
+      "content": "El agua es un servicio esencial. Los cortes de suministro deben avisarse con 48 horas de anticipación.",
+      "documentId": "1dfd725a-ea46-4dfe-ba9e-0a332bd77dc2",
+      "chunkIndex": 0,
+      "distance": 0.3
+    },
+    {
+      "content": "ARTICULO 1. ... ARTICULO 2. Los cortes programados de suministro deben ser avisados a los usuarios con una anticipacion no menor a 48 horas. ...",
+      "documentId": "53fb1cea-d350-4aeb-8aed-3c22d97f1670",
+      "chunkIndex": 0,
+      "distance": 0.43
+    }
+  ]
+}
+```
+
+Asked something the documents do not cover (_"how much does a cubic meter of water cost?"_), it answers _"No encontré esa información en los documentos cargados."_ instead of inventing a price.
+
+## Architecture
+
+Two independent pipelines share the same embedding model:
+
+```mermaid
+flowchart LR
+    subgraph ingestion ["Ingestion · once per document"]
+        A["POST /documents"] --> B["Split into chunks"]
+        B --> C["Embed chunks<br/>Voyage · input_type=document"]
+        C --> D[("PostgreSQL<br/>+ pgvector")]
+    end
+
+    subgraph query ["Query · every question"]
+        Q["POST /ask"] --> E["Embed question<br/>Voyage · input_type=query"]
+        E --> F["Rank chunks by<br/>cosine distance"]
+        F --> G["Build grounded prompt"]
+        G --> H["Gemini"]
+        H --> R["Answer + sources"]
+    end
+
+    D -.-> F
+```
+
+| Path                             | Responsibility                                               |
+| -------------------------------- | ------------------------------------------------------------ |
+| `api/src/index.ts`               | HTTP routes and request validation. No business logic.       |
+| `api/src/services/chunking.ts`   | Splits text into fixed-size, overlapping chunks.             |
+| `api/src/services/embeddings.ts` | `EmbeddingProvider` interface and the Voyage implementation. |
+| `api/src/services/ingestion.ts`  | Chunk, embed and store a document in one transaction.        |
+| `api/src/services/retrieval.ts`  | Embed a question and rank stored chunks by distance.         |
+| `api/src/services/generation.ts` | `TextGenerator` interface and the Gemini implementation.     |
+| `api/src/services/answering.ts`  | Retrieval + grounded prompt + generation.                    |
+| `api/migrations/`                | Database schema, managed with node-pg-migrate.               |
+| `db/init/`                       | Runs once when the database volume is created.               |
+
+## Design decisions
+
+- **Model providers sit behind interfaces.** `EmbeddingProvider` and `TextGenerator` hide Voyage and Gemini from the rest of the code. Swapping in Amazon Bedrock or Claude means writing one new implementation, and tests pass in fakes the same way.
+- **Plain SQL instead of an ORM.** ORM support for the `vector` type is uneven, and the queries are the core of the project, so they stay visible. Schema changes go through versioned migrations.
+- **No approximate index yet.** HNSW and IVFFlat trade accuracy for speed. With a few thousand chunks an exact scan takes milliseconds, so there is nothing to gain yet. The index comes when the data volume justifies it.
+- **Fixed-size chunks as a baseline.** 2,000 characters with a 200-character overlap, so text cut at a boundary is repeated at the start of the next chunk and short sentences stay intact. Splitting by article is planned, since regulations have that structure built in.
+- **The prompt is the guardrail.** The model is told to answer only from the supplied fragments, to cite them, and to use a fixed sentence when the answer is missing. If retrieval returns nothing, the model is not called at all.
+- **Ingestion is all-or-nothing.** Chunks and the `ready` status are written in a single transaction, and search only reads documents marked `ready`. A failed upload never leaks partial content into answers.
+- **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
+
+## Getting started
+
+Requirements: Node.js 22+, Docker, and API keys for [Voyage AI](https://www.voyageai.com) and [Google AI Studio](https://aistudio.google.com). Both offer free tiers.
+
+```bash
+cp .env.example .env        # then fill in the API keys
+docker compose up -d        # PostgreSQL 17 + pgvector on port 5433
+npm install
+npm run migrate:up -w api
+npm run dev -w api          # API on http://localhost:3001
+```
+
+Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432.
+
+### Endpoints
+
+| Method | Path         | Body                  | Returns                     |
+| ------ | ------------ | --------------------- | --------------------------- |
+| GET    | `/health`    |                       | API status                  |
+| GET    | `/health/db` |                       | Database connectivity       |
+| POST   | `/documents` | `{ "title", "text" }` | `201 { "id" }`              |
+| POST   | `/search`    | `{ "question" }`      | Closest chunks, no LLM call |
+| POST   | `/ask`       | `{ "question" }`      | `{ "answer", "sources" }`   |
+
+`/search` is useful for debugging: it shows exactly which chunks `/ask` would send to the model.
+
+## Tests
+
+```bash
+npm run migrate:test -w api   # once, creates the tables in the test database
+npm test -w api
+```
+
+- **Unit tests** for chunking: sizes, overlap, ordering, and invalid options.
+- **Integration tests** for ingestion and search, run against a real PostgreSQL test database with a fake embedding provider. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, or the ordering of the distance operator, cannot be faked meaningfully. The embedding provider is fake so tests run offline, for free, in milliseconds.
+
+The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your documents. Docker must be running.
+
+> The scripts in `db/init/` only run when the volume is first created. If your volume predates the test database, create it once with `docker compose exec db createdb -U <POSTGRES_USER> copilot_test`.
+
+## Known limitations
+
+- Accepts plain text only. There is no PDF or DOCX upload yet.
+- No authentication.
+- The closest chunks are always sent to the model, even when none is close. The prompt handles this, but a relevance threshold would save tokens and return cleaner sources.
+- Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
+- On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
+
+## Roadmap
+
+- [x] Document ingestion with chunking and embeddings
+- [x] Semantic search and grounded answers with citations
+- [x] Unit and integration tests
+- [ ] CI with GitHub Actions
+- [ ] Relevance threshold and chunking by article
+- [ ] Complaint triage: classify, prioritize, draft a reply, human approval queue
+- [ ] Web UI with streamed answers
+- [ ] Containerized API and AWS deployment (S3 for originals, RDS, Bedrock as an alternative provider)
+
+## Tech stack
+
+TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker Compose
