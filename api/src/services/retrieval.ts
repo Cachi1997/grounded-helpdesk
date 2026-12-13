@@ -22,6 +22,8 @@ export async function searchChunks(
        c.chunk_index,
        c.embedding <=> $1 AS distance
      FROM chunks c
+     JOIN documents d ON d.id = c.document_id
+     WHERE d.status = 'ready'
      ORDER BY c.embedding <=> $1
      LIMIT $2`,
     [JSON.stringify(vector), limit],
