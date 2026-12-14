@@ -54,5 +54,12 @@ jobs:
       - name: Run tests
         run: npm test -w api
 
-      - name: Build the Docker image
-        run: docker build -f api/Dockerfile -t grounded-helpdesk-api .
+      - name: Lint and build the web app
+        run: |
+          npm run lint -w web
+          npm run build -w web
+
+      - name: Build the Docker images
+        run: |
+          docker build -f api/Dockerfile -t grounded-helpdesk-api .
+          docker build -f web/Dockerfile -t grounded-helpdesk-web .

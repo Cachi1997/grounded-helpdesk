@@ -11,7 +11,10 @@ It grew out of work on a public-utility complaints system, where staff answer th
 - **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
-- **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves, edits or rejects them.
+- **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
+- **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a form to add documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
+
+![Ticket review screen: the complaint, an editable AI-suggested reply with citations, the regulation fragments it used, and the facts and rule behind its priority](docs/review-screen.jpg)
 
 ### Asking a question
 
@@ -70,7 +73,7 @@ POST /tickets
 
 The model only reported the facts. The priority came from the rules in code: the service is interrupted for one customer, so it is `high`. The same complaint from a whole neighbourhood comes back with `affectedScope: "area"` and becomes `urgent`. The deadlines in the draft come from the regulations, not from the model.
 
-An agent then approves the draft as is, approves an edited version, or rejects it, and can change the priority with a note explaining why.
+An agent then approves the draft as is or approves an edited version, and can change the priority with a note explaining why. A complaint that needs no answer (a duplicate, spam, or a service the regulator does not cover) is closed with that reason instead, and can be reopened if it was closed by mistake.
 
 > The demo documents and complaints are in Spanish and are translated here for readability. Answers, reasons and drafts follow the language of the question or complaint.
 
@@ -101,7 +104,7 @@ flowchart LR
         TG --> V["Validate output"]
         V --> P["Priority rules<br/>in code"]
         P --> RQ["Review queue"]
-        RQ --> AG["Agent approves,<br/>edits or rejects"]
+        RQ --> AG["Agent approves,<br/>edits or closes"]
     end
 
     D -.-> F
@@ -119,9 +122,13 @@ flowchart LR
 | `api/src/services/generation.ts` | `TextGenerator` interface and the Gemini implementation.          |
 | `api/src/services/answering.ts`  | Retrieval + grounded prompt + generation.                         |
 | `api/src/services/triage.ts`     | Triage prompt, allowed categories and priorities, output parsing. |
-| `api/src/services/tickets.ts`    | Submitting, listing, approving and rejecting tickets.             |
+| `api/src/services/tickets.ts`    | Submitting, listing, approving, closing and reopening tickets.    |
 | `api/migrations/`                | Database schema, managed with node-pg-migrate.                    |
 | `api/Dockerfile`                 | Production image of the API.                                      |
+| `web/app/`                       | Next.js pages: review queue, ticket review, ask, documents.       |
+| `web/app/actions.ts`             | Server Actions: the only place the web app calls the API from.    |
+| `web/lib/api.ts`                 | Typed client for the API.                                         |
+| `web/Dockerfile`                 | Production image of the web app.                                  |
 | `db/init/`                       | Runs once when the database volume is created.                    |
 
 ## Design decisions
@@ -141,6 +148,9 @@ flowchart LR
 - **One model call per complaint.** Category, facts, reason and draft come back together, which saves latency and rate-limit usage compared with separate calls for classifying and drafting.
 - **A small production image.** The Dockerfile compiles TypeScript in one stage and copies only the compiled code into a clean second stage, without the compiler, tests or dev dependencies. The server runs as a non-root user and, on `docker stop`, finishes requests in flight and closes its database connections before exiting.
 - **Migrations run as their own step, not when the API boots.** A one-off `migrate` container uses the same image and exits when done; the API waits for it to succeed. A failing migration stops the rollout instead of crash-looping the API, and a slow one does not hold the server hostage.
+- **The browser never calls the API.** Pages are Server Components that fetch on the server, and forms submit to Server Actions, which call the API from the Next.js server. The API needs no CORS setup and its address is never exposed to the browser, which is where authentication would sit once it exists.
+- **The agent sees why, not just what.** The ticket screen shows the facts the model read, the rule that turned them into a priority, and the numbered fragments the draft cites, so a wrong priority or an unsupported claim is visible at a glance.
+- **Closing a complaint is not the same as rejecting a draft.** A draft the agent disagrees with is edited and approved, so every complaint that needs an answer gets one. Closing without a reply needs a reason from a fixed list, enforced by the database, so closures can be counted and reviewed; a closure made by mistake can be undone.
 - **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
 
 ## Getting started
@@ -149,41 +159,43 @@ Requirements: Docker and API keys for [Voyage AI](https://www.voyageai.com) and 
 
 ```bash
 cp .env.example .env          # then fill in the API keys
-docker compose up -d --build  # database + API on http://localhost:3001
+docker compose up -d --build  # web app on http://localhost:3000, API on :3001
 ```
 
 A one-off `migrate` container applies pending migrations first, and the API starts only if they succeed, so there is no separate setup step.
 
-To work on the code with automatic reload, run only the database in Docker and the API with Node.js 22+:
+To work on the code with automatic reload, run only the database in Docker and the rest with Node.js 22+:
 
 ```bash
 docker compose up -d db       # PostgreSQL 17 + pgvector on port 5433
 npm install
 npm run migrate:up -w api
 npm run dev -w api            # API on http://localhost:3001
+npm run dev -w web            # web app on http://localhost:3000, in a second terminal
 ```
 
-Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the API container first (`docker compose stop api`), since both use port 3001.
+Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the containers first (`docker compose stop web api`), since they use the same ports.
 
 ### Endpoints
 
-| Method | Path                    | Body                     | Returns                                                       |
-| ------ | ----------------------- | ------------------------ | ------------------------------------------------------------- |
-| GET    | `/health`               |                          | API status                                                    |
-| GET    | `/health/db`            |                          | Database connectivity                                         |
-| POST   | `/documents`            | `{ "title", "text" }`    | `201 { "id" }`                                                |
-| POST   | `/search`               | `{ "question" }`         | Closest chunks, no LLM call                                   |
-| POST   | `/ask`                  | `{ "question" }`         | `{ "answer", "sources" }`                                     |
-| POST   | `/tickets`              | `{ "subject", "body" }`  | `201`, the triaged ticket                                     |
-| GET    | `/tickets?status=`      |                          | Tickets in a status, most urgent first. Default: under review |
-| GET    | `/tickets/:id`          |                          | One ticket                                                    |
-| POST   | `/tickets/:id/priority` | `{ "priority", "note" }` | Overrides the computed priority                               |
-| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`   | Approves the draft, or the edited reply if one is sent        |
-| POST   | `/tickets/:id/reject`   | optional `{ "note" }`    | Rejects the draft                                             |
+| Method | Path                    | Body                     | Returns                                                                |
+| ------ | ----------------------- | ------------------------ | ---------------------------------------------------------------------- |
+| GET    | `/health`               |                          | API status                                                             |
+| GET    | `/health/db`            |                          | Database connectivity                                                  |
+| POST   | `/documents`            | `{ "title", "text" }`    | `201 { "id" }`                                                         |
+| POST   | `/search`               | `{ "question" }`         | Closest chunks, no LLM call                                            |
+| POST   | `/ask`                  | `{ "question" }`         | `{ "answer", "sources" }`                                              |
+| POST   | `/tickets`              | `{ "subject", "body" }`  | `201`, the triaged ticket                                              |
+| GET    | `/tickets?status=`      |                          | Tickets in a status, most urgent first. Default: under review          |
+| GET    | `/tickets/:id`          |                          | One ticket                                                             |
+| POST   | `/tickets/:id/priority` | `{ "priority", "note" }` | Overrides the computed priority                                        |
+| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`   | Approves the draft, or the edited reply if one is sent                 |
+| POST   | `/tickets/:id/close`    | `{ "reason", "note"? }`  | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
+| POST   | `/tickets/:id/reopen`   |                          | Puts a closed ticket back in the queue                                 |
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
 
-Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `rejected`. If the automatic triage fails, the ticket goes to `triage_failed` instead.
+Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `closed`. A closed ticket can be reopened, back to `awaiting_review`; an approved one cannot, since its reply may already have reached the customer. If the automatic triage fails, the ticket goes to `triage_failed` instead.
 
 ## Tests
 
@@ -208,10 +220,11 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
 - Tickets that fail triage are handled manually; there is no retry endpoint yet.
+- The web app repeats the API's response types instead of sharing them from a common package, so both must be updated together.
 - The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
 - Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 
 ## Tech stack
 
-TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker · GitHub Actions
+TypeScript · Node.js · Fastify · Next.js · React · Tailwind CSS · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker · GitHub Actions

@@ -67,5 +67,21 @@ services:
       retries: 5
       start_period: 10s
 
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: grounded-helpdesk-web
+    container_name: grounded-helpdesk-web
+    restart: unless-stopped
+    environment:
+      # The Next.js server calls the API from inside Docker, by service name.
+      API_URL: http://api:3001
+    ports:
+      - '3000:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+
 volumes:
   db-data:

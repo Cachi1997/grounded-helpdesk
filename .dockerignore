@@ -1,8 +1,9 @@
 # Keep the build context small and never send secrets into an image.
 **/node_modules
 **/dist
+**/.next
 .env
 .git
 .github
 .vscode
-web
+.claude
