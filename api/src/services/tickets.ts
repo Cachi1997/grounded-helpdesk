@@ -19,9 +19,15 @@ export const STATUSES = [
   'triage_failed',
   'awaiting_review',
   'approved',
-  'rejected',
+  'closed',
 ] as const
 export type TicketStatus = (typeof STATUSES)[number]
+
+// Why a ticket was closed without a reply. A draft the agent does not like is
+// edited and approved instead: closing is only for complaints that need no
+// answer. Must match the CHECK constraint in the migrations.
+export const CLOSE_REASONS = ['duplicate', 'spam', 'not_our_service'] as const
+export type CloseReason = (typeof CLOSE_REASONS)[number]
 
 export interface Ticket {
   id: string
@@ -44,6 +50,7 @@ export interface Ticket {
   draftReply: string | null
   sources: SearchResult[]
   finalReply: string | null
+  closeReason: CloseReason | null
   reviewNote: string | null
   errorMessage: string | null
   createdAt: Date
@@ -72,6 +79,7 @@ function toTicket(row: Record<string, any>): Ticket {
     draftReply: row.draft_reply,
     sources: row.sources,
     finalReply: row.final_reply,
+    closeReason: row.close_reason,
     reviewNote: row.review_note,
     errorMessage: row.error_message,
     createdAt: row.created_at,
@@ -187,23 +195,45 @@ export async function approveTicket(
   return explainReviewFailure(id)
 }
 
-// Rejects the draft. The agent will handle the complaint by hand.
-export async function rejectTicket(
+// Closes a ticket without replying to the customer, for a reason from a fixed
+// list so closures can be counted later.
+export async function closeTicket(
   id: string,
+  reason: CloseReason,
   note?: string,
 ): Promise<Ticket | null> {
   const result = await pool.query(
     `UPDATE tickets
-     SET status = 'rejected',
-         review_note = $2,
+     SET status = 'closed',
+         close_reason = $2,
+         review_note = $3,
          reviewed_at = now(),
          updated_at = now()
      WHERE id = $1 AND status = 'awaiting_review'
      RETURNING *`,
-    [id, note ?? null],
+    [id, reason, note ?? null],
   )
   if (result.rows.length > 0) return toTicket(result.rows[0])
   return explainReviewFailure(id)
+}
+
+// Undoes a closure made by mistake: the ticket goes back to the queue with its
+// draft and priority as they were. Approved tickets cannot be reopened, since
+// their reply may already have reached the customer.
+export async function reopenTicket(id: string): Promise<Ticket | null> {
+  const result = await pool.query(
+    `UPDATE tickets
+     SET status = 'awaiting_review',
+         close_reason = NULL,
+         review_note = NULL,
+         reviewed_at = NULL,
+         updated_at = now()
+     WHERE id = $1 AND status = 'closed'
+     RETURNING *`,
+    [id],
+  )
+  if (result.rows.length > 0) return toTicket(result.rows[0])
+  return explainStateFailure(id, 'only closed tickets can be reopened')
 }
 
 // Lets an agent override the computed priority, for example when they know
@@ -225,13 +255,15 @@ export async function changePriority(
   return explainReviewFailure(id)
 }
 
+function explainReviewFailure(id: string): Promise<null> {
+  return explainStateFailure(id, 'only tickets awaiting review can be reviewed')
+}
+
 // The UPDATE matched nothing: either the ticket does not exist (null, which
-// the route turns into 404) or it is not awaiting review (TicketStateError,
-// which becomes 409).
-async function explainReviewFailure(id: string): Promise<null> {
+// the route turns into 404) or it is in the wrong status for that action
+// (TicketStateError, which becomes 409).
+async function explainStateFailure(id: string, rule: string): Promise<null> {
   const existing = await getTicket(id)
   if (!existing) return null
-  throw new TicketStateError(
-    `Ticket is ${existing.status}; only tickets awaiting review can be reviewed`,
-  )
+  throw new TicketStateError(`Ticket is ${existing.status}; ${rule}`)
 }

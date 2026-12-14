@@ -6,9 +6,10 @@ import { ingestDocument } from './ingestion.js'
 import {
   approveTicket,
   changePriority,
+  closeTicket,
   getTicket,
   listTickets,
-  rejectTicket,
+  reopenTicket,
   submitTicket,
   TicketStateError,
 } from './tickets.js'
@@ -197,14 +198,16 @@ describe('reviewing a ticket', () => {
     )
   })
 
-  it('rejects the draft and keeps the note', async () => {
+  it('closes a ticket without a reply, keeping the reason and the note', async () => {
     const { id } = await submitWithPriority('No water', 'high')
 
-    const ticket = await rejectTicket(id, 'Wrong regulation cited.')
+    const ticket = await closeTicket(id, 'duplicate', 'Same as yesterday.')
 
-    expect(ticket?.status).toBe('rejected')
-    expect(ticket?.reviewNote).toBe('Wrong regulation cited.')
+    expect(ticket?.status).toBe('closed')
+    expect(ticket?.closeReason).toBe('duplicate')
+    expect(ticket?.reviewNote).toBe('Same as yesterday.')
     expect(ticket?.finalReply).toBeNull()
+    expect(ticket?.reviewedAt).toBeInstanceOf(Date)
   })
 
   it('refuses to review a ticket that is no longer awaiting review', async () => {
@@ -212,14 +215,46 @@ describe('reviewing a ticket', () => {
     await approveTicket(id)
 
     await expect(approveTicket(id)).rejects.toThrow(TicketStateError)
-    await expect(rejectTicket(id)).rejects.toThrow(TicketStateError)
+    await expect(closeTicket(id, 'spam')).rejects.toThrow(TicketStateError)
   })
 
   it('returns null for a ticket that does not exist', async () => {
     const missing = '00000000-0000-0000-0000-000000000000'
 
     expect(await approveTicket(missing)).toBeNull()
-    expect(await rejectTicket(missing)).toBeNull()
+    expect(await closeTicket(missing, 'spam')).toBeNull()
+    expect(await reopenTicket(missing)).toBeNull()
+  })
+})
+
+describe('reopenTicket', () => {
+  it('puts a closed ticket back in the review queue', async () => {
+    const { id } = await submitWithPriority('No water', 'high')
+    await closeTicket(id, 'not_our_service', 'Closed by mistake.')
+
+    const ticket = await reopenTicket(id)
+
+    expect(ticket).toMatchObject({
+      status: 'awaiting_review',
+      closeReason: null,
+      reviewNote: null,
+      reviewedAt: null,
+      priority: 'high',
+      draftReply: 'Cuts must be announced 48 hours in advance [1].',
+    })
+    expect((await listTickets('awaiting_review')).map((t) => t.id)).toEqual([
+      id,
+    ])
+  })
+
+  it('only reopens closed tickets', async () => {
+    const waiting = await submitWithPriority('Waiting', 'high')
+    const approved = await submitWithPriority('Approved', 'high')
+    await approveTicket(approved.id)
+
+    // An approved reply may already have reached the customer.
+    await expect(reopenTicket(waiting.id)).rejects.toThrow(TicketStateError)
+    await expect(reopenTicket(approved.id)).rejects.toThrow(TicketStateError)
   })
 })
 

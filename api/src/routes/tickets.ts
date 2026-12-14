@@ -1,15 +1,19 @@
-import type { FastifyPluginAsync } from 'fastify'
+import type { FastifyPluginAsync, FastifyReply } from 'fastify'
 import type { EmbeddingProvider } from '../services/embeddings.js'
 import type { TextGenerator } from '../services/generation.js'
 import {
   approveTicket,
   changePriority,
+  CLOSE_REASONS,
+  closeTicket,
   getTicket,
   listTickets,
-  rejectTicket,
+  reopenTicket,
   STATUSES,
   submitTicket,
   TicketStateError,
+  type CloseReason,
+  type Ticket,
   type TicketStatus,
 } from '../services/tickets.js'
 import { PRIORITIES, type Priority } from '../services/triage.js'
@@ -108,22 +112,10 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
         },
       },
     },
-    async (req, reply) => {
-      try {
-        const ticket = await changePriority(
-          req.params.id,
-          req.body.priority,
-          req.body.note,
-        )
-        if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
-        return ticket
-      } catch (error) {
-        if (error instanceof TicketStateError) {
-          return reply.code(409).send({ error: error.message })
-        }
-        throw error
-      }
-    },
+    async (req, reply) =>
+      respond(reply, () =>
+        changePriority(req.params.id, req.body.priority, req.body.note),
+      ),
   )
 
   // Approves the draft. Sending { "reply": "..." } replaces it with the
@@ -140,43 +132,59 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
         },
       },
     },
-    async (req, reply) => {
-      try {
-        const ticket = await approveTicket(req.params.id, req.body?.reply)
-        if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
-        return ticket
-      } catch (error) {
-        if (error instanceof TicketStateError) {
-          return reply.code(409).send({ error: error.message })
-        }
-        throw error
-      }
-    },
+    async (req, reply) =>
+      respond(reply, () => approveTicket(req.params.id, req.body?.reply)),
   )
 
-  fastify.post<{ Params: { id: string }; Body: { note?: string } }>(
-    '/tickets/:id/reject',
+  // Closes a ticket without replying. The reason is required and must be on
+  // the list; the note is optional.
+  fastify.post<{
+    Params: { id: string }
+    Body: { reason: CloseReason; note?: string }
+  }>(
+    '/tickets/:id/close',
     {
       schema: {
         params: idParams,
         body: {
-          // The body is optional: the note is not required.
-          type: ['object', 'null'],
-          properties: { note: { type: 'string', minLength: 1 } },
+          type: 'object',
+          required: ['reason'],
+          properties: {
+            reason: { type: 'string', enum: CLOSE_REASONS },
+            note: { type: 'string', minLength: 1 },
+          },
         },
       },
     },
-    async (req, reply) => {
-      try {
-        const ticket = await rejectTicket(req.params.id, req.body?.note)
-        if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
-        return ticket
-      } catch (error) {
-        if (error instanceof TicketStateError) {
-          return reply.code(409).send({ error: error.message })
-        }
-        throw error
-      }
-    },
+    async (req, reply) =>
+      respond(reply, () =>
+        closeTicket(req.params.id, req.body.reason, req.body.note),
+      ),
   )
+
+  // Puts a ticket closed by mistake back in the review queue.
+  fastify.post<{ Params: { id: string } }>(
+    '/tickets/:id/reopen',
+    { schema: { params: idParams } },
+    async (req, reply) => respond(reply, () => reopenTicket(req.params.id)),
+  )
+}
+
+// Turns the result of a ticket action into a response: null means the ticket
+// does not exist (404), and a TicketStateError means the action does not fit
+// its current status (409).
+async function respond(
+  reply: FastifyReply,
+  action: () => Promise<Ticket | null>,
+) {
+  try {
+    const ticket = await action()
+    if (!ticket) return reply.code(404).send({ error: 'Ticket not found' })
+    return ticket
+  } catch (error) {
+    if (error instanceof TicketStateError) {
+      return reply.code(409).send({ error: error.message })
+    }
+    throw error
+  }
 }

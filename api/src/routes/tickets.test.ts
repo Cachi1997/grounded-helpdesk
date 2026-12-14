@@ -151,6 +151,65 @@ describe('ticket routes', () => {
     expect(response.statusCode).toBe(400)
   })
 
+  it('closes a ticket with a reason from the list', async () => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/close`,
+      payload: { reason: 'spam' },
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({
+      status: 'closed',
+      closeReason: 'spam',
+    })
+  })
+
+  it.each([
+    ['without a reason', {}],
+    ['with a reason not on the list', { reason: 'boring' }],
+  ])('refuses to close a ticket %s', async (_case, payload) => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/close`,
+      payload,
+    })
+
+    expect(response.statusCode).toBe(400)
+  })
+
+  it('reopens a closed ticket', async () => {
+    const id = await createTicket()
+    await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/close`,
+      payload: { reason: 'duplicate' },
+    })
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/reopen`,
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json().status).toBe('awaiting_review')
+  })
+
+  it('returns 409 when reopening a ticket that is not closed', async () => {
+    const id = await createTicket()
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/tickets/${id}/reopen`,
+    })
+
+    expect(response.statusCode).toBe(409)
+  })
+
   it('rejects a priority that is not on the list', async () => {
     const id = await createTicket()
 
