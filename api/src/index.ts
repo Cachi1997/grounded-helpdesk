@@ -97,3 +97,14 @@ fastify.listen({ port: 3001, host: '0.0.0.0' }, (err, address) => {
     process.exit(1)
   }
 })
+
+// docker stop sends SIGTERM and Ctrl+C sends SIGINT. Finish the requests in
+// flight and close the database connections before exiting, instead of
+// cutting them off.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, async () => {
+    await fastify.close()
+    await pool.end()
+    process.exit(0)
+  })
+}

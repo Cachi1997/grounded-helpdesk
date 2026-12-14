@@ -18,5 +18,54 @@ services:
       timeout: 5s
       retries: 10
 
+  # Runs pending migrations once and exits. The API only starts if this
+  # finishes successfully, so a broken migration stops the deploy instead of
+  # leaving the API restarting in a loop.
+  migrate:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: grounded-helpdesk-api
+    command: ['node-pg-migrate', 'up']
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: grounded-helpdesk-api
+    container_name: grounded-helpdesk-api
+    restart: unless-stopped
+    environment:
+      # Inside Docker the database is reached by its service name, "db", on
+      # its internal port 5432. Port 5433 only exists on your machine.
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+    ports:
+      - '3001:3001'
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   db-data:

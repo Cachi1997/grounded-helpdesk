@@ -5,7 +5,7 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch --env-file=../.env src/index.ts",
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file=../.env dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -20,13 +20,13 @@
   "type": "module",
   "dependencies": {
     "fastify": "^5.12.1",
+    "node-pg-migrate": "^9.0.1",
     "pg": "^8.23.0"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",
     "@types/pg": "^8.23.1",
     "dotenv": "^17.4.2",
-    "node-pg-migrate": "^9.0.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

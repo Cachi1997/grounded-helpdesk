@@ -53,3 +53,6 @@ jobs:
 
       - name: Run tests
         run: npm test -w api
+
+      - name: Build the Docker image
+        run: docker build -f api/Dockerfile -t grounded-helpdesk-api .

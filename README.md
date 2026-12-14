@@ -121,6 +121,7 @@ flowchart LR
 | `api/src/services/triage.ts`     | Triage prompt, allowed categories and priorities, output parsing. |
 | `api/src/services/tickets.ts`    | Submitting, listing, approving and rejecting tickets.             |
 | `api/migrations/`                | Database schema, managed with node-pg-migrate.                    |
+| `api/Dockerfile`                 | Production image of the API.                                      |
 | `db/init/`                       | Runs once when the database volume is created.                    |
 
 ## Design decisions
@@ -138,21 +139,31 @@ flowchart LR
 - **The model reads facts; code decides the priority.** Gemini answers narrow questions (is the service interrupted? one customer or a whole area? is there a concrete risk to health or safety?), and a plain function turns those answers into a priority. The same facts always give the same priority, the policy is unit-tested case by case, and every ticket stores the facts and the name of the rule that was applied, so its place in the queue can be explained. Changing the policy means changing tested code, not rewording a prompt.
 - **Agents can override the priority, but must say why.** The override needs a note, and the suggested priority and its rule are kept next to the new one.
 - **One model call per complaint.** Category, facts, reason and draft come back together, which saves latency and rate-limit usage compared with separate calls for classifying and drafting.
+- **A small production image.** The Dockerfile compiles TypeScript in one stage and copies only the compiled code into a clean second stage, without the compiler, tests or dev dependencies. The server runs as a non-root user and, on `docker stop`, finishes requests in flight and closes its database connections before exiting.
+- **Migrations run as their own step, not when the API boots.** A one-off `migrate` container uses the same image and exits when done; the API waits for it to succeed. A failing migration stops the rollout instead of crash-looping the API, and a slow one does not hold the server hostage.
 - **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
 
 ## Getting started
 
-Requirements: Node.js 22+, Docker, and API keys for [Voyage AI](https://www.voyageai.com) and [Google AI Studio](https://aistudio.google.com). Both offer free tiers. Until a payment method is added, Voyage limits requests to 3 per minute.
+Requirements: Docker and API keys for [Voyage AI](https://www.voyageai.com) and [Google AI Studio](https://aistudio.google.com). Both offer free tiers. Until a payment method is added, Voyage limits requests to 3 per minute.
 
 ```bash
-cp .env.example .env        # then fill in the API keys
-docker compose up -d        # PostgreSQL 17 + pgvector on port 5433
-npm install
-npm run migrate:up -w api
-npm run dev -w api          # API on http://localhost:3001
+cp .env.example .env          # then fill in the API keys
+docker compose up -d --build  # database + API on http://localhost:3001
 ```
 
-Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432.
+A one-off `migrate` container applies pending migrations first, and the API starts only if they succeed, so there is no separate setup step.
+
+To work on the code with automatic reload, run only the database in Docker and the API with Node.js 22+:
+
+```bash
+docker compose up -d db       # PostgreSQL 17 + pgvector on port 5433
+npm install
+npm run migrate:up -w api
+npm run dev -w api            # API on http://localhost:3001
+```
+
+Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the API container first (`docker compose stop api`), since both use port 3001.
 
 ### Endpoints
 
@@ -203,4 +214,4 @@ The test database (`copilot_test`) is separate from the development one, so runn
 
 ## Tech stack
 
-TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker Compose · GitHub Actions
+TypeScript · Node.js · Fastify · PostgreSQL · pgvector · node-pg-migrate · Voyage AI · Google Gemini · Vitest · Docker · GitHub Actions
