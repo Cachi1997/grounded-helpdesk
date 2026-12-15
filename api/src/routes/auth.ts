@@ -3,7 +3,14 @@ import type {
   FastifyPluginAsync,
   FastifyRequest,
 } from 'fastify'
-import { getSessionAgent, login, logout, type Agent } from '../services/auth.js'
+import {
+  getSessionAgent,
+  login,
+  logout,
+  TooManyAttemptsError,
+  type Agent,
+  type Session,
+} from '../services/auth.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -71,7 +78,25 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       },
     },
     async (req, reply) => {
-      const session = await login(req.body.email, req.body.password)
+      let session: Session | null
+      try {
+        session = await login(req.body.email, req.body.password)
+      } catch (error) {
+        if (error instanceof TooManyAttemptsError) {
+          const minutes = Math.ceil(error.retryAfterSeconds / 60)
+          // 429 Too Many Requests. Retry-After is the standard header for
+          // "try again in this many seconds".
+          return reply
+            .code(429)
+            .header('Retry-After', String(error.retryAfterSeconds))
+            .send({
+              statusCode: 429,
+              error: 'Too Many Requests',
+              message: `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+            })
+        }
+        throw error
+      }
       if (!session) {
         // Same answer for an unknown email and a wrong password.
         return reply.code(401).send({

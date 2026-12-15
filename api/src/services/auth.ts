@@ -64,19 +64,68 @@ export async function createAgent(
 // emails belong to agents.
 const DUMMY_HASH = await hashPassword(randomBytes(16).toString('hex'))
 
+// After this many failed logins within LOCKOUT_MINUTES, the email is locked
+// until the oldest of them is older than that. Five tries is plenty for a
+// typo, and far too few to guess a password.
+export const MAX_FAILED_LOGINS = 5
+export const LOCKOUT_MINUTES = 15
+
+// Thrown by login() while an email is locked.
+export class TooManyAttemptsError extends Error {
+  constructor(public retryAfterSeconds: number) {
+    super('Too many failed login attempts')
+  }
+}
+
+// Seconds until the email can try again, or 0 if it is not locked.
+async function lockedFor(email: string): Promise<number> {
+  const result = await pool.query(
+    `SELECT count(*)::int AS failures,
+            ceil(extract(epoch FROM
+              min(attempted_at) + make_interval(mins => $2) - now()
+            ))::int AS retry_after
+     FROM failed_logins
+     WHERE email = $1 AND attempted_at > now() - make_interval(mins => $2)`,
+    [email, LOCKOUT_MINUTES],
+  )
+  const { failures, retry_after } = result.rows[0]
+  return failures >= MAX_FAILED_LOGINS ? Math.max(retry_after, 1) : 0
+}
+
 // Returns a new session, or null if the email or the password is wrong. The
-// caller cannot tell which of the two failed, on purpose.
+// caller cannot tell which of the two failed, on purpose. Throws
+// TooManyAttemptsError while the email is locked.
 export async function login(
   email: string,
   password: string,
 ): Promise<Session | null> {
+  // Failures are counted per email, typed as is: an unknown email gets locked
+  // like a real one, so a lock does not reveal which emails exist.
+  const key = email.trim().toLowerCase()
+
+  // Checked before the password: while locked, even the right password is
+  // refused, otherwise someone guessing would just keep going.
+  const retryAfter = await lockedFor(key)
+  if (retryAfter > 0) throw new TooManyAttemptsError(retryAfter)
+
   const result = await pool.query(
-    'SELECT * FROM agents WHERE lower(email) = lower($1)',
-    [email.trim()],
+    'SELECT * FROM agents WHERE lower(email) = $1',
+    [key],
   )
   const row = result.rows[0]
   const valid = await verifyPassword(password, row?.password_hash ?? DUMMY_HASH)
-  if (!row || !valid) return null
+  if (!row || !valid) {
+    await pool.query('INSERT INTO failed_logins (email) VALUES ($1)', [key])
+    return null
+  }
+
+  // A successful login clears the count, and old failures from anyone are
+  // dropped so the table does not grow forever.
+  await pool.query(
+    `DELETE FROM failed_logins
+     WHERE email = $1 OR attempted_at < now() - make_interval(mins => $2)`,
+    [key, LOCKOUT_MINUTES],
+  )
 
   const token = randomBytes(32).toString('base64url')
   const expiresAt = new Date(Date.now() + SESSION_HOURS * 60 * 60 * 1000)

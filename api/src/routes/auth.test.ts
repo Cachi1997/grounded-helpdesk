@@ -23,7 +23,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE agents, sessions, tickets CASCADE')
+  await pool.query('TRUNCATE agents, sessions, failed_logins, tickets CASCADE')
   await createAgent('ana@example.test', 'Ana', PASSWORD)
 })
 
@@ -55,6 +55,20 @@ describe('auth routes', () => {
     expect(wrongPassword.statusCode).toBe(401)
     expect(unknownEmail.statusCode).toBe(401)
     expect(wrongPassword.json()).toEqual(unknownEmail.json())
+  })
+
+  it('answers 429 with Retry-After once an email is locked', async () => {
+    for (let i = 0; i < 5; i++) {
+      await logIn('ana@example.test', 'not the password')
+    }
+
+    const response = await logIn('ana@example.test', PASSWORD)
+
+    expect(response.statusCode).toBe(429)
+    expect(Number(response.headers['retry-after'])).toBeGreaterThan(0)
+    expect(response.json().message).toBe(
+      'Too many failed attempts. Try again in 15 minutes.',
+    )
   })
 
   it('refuses /auth/me without a token', async () => {

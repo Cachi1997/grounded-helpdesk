@@ -6,12 +6,14 @@ import {
   getSessionAgent,
   login,
   logout,
+  MAX_FAILED_LOGINS,
+  TooManyAttemptsError,
 } from './auth.js'
 
 const PASSWORD = 'a long test password'
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE agents, sessions, tickets CASCADE')
+  await pool.query('TRUNCATE agents, sessions, failed_logins, tickets CASCADE')
 })
 
 afterAll(async () => {
@@ -95,5 +97,78 @@ describe('getSessionAgent', () => {
     await logout(session!.token)
 
     expect(await getSessionAgent(session!.token)).toBeNull()
+  })
+})
+
+describe('failed login limit', () => {
+  async function failTimes(email: string, times: number) {
+    for (let i = 0; i < times; i++) {
+      expect(await login(email, 'a wrong password!')).toBeNull()
+    }
+  }
+
+  it('locks an email after too many failures, even with the right password', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS)
+
+    // Otherwise someone guessing would just keep going until it worked.
+    await expect(login('ana@example.test', PASSWORD)).rejects.toThrow(
+      TooManyAttemptsError,
+    )
+  })
+
+  it('says how long to wait', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS)
+
+    const error = await login('ana@example.test', PASSWORD).catch((e) => e)
+
+    expect(error.retryAfterSeconds).toBeGreaterThan(14 * 60)
+    expect(error.retryAfterSeconds).toBeLessThanOrEqual(15 * 60)
+  })
+
+  it('counts the same email whatever its capitalization', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await failTimes('ANA@example.test', MAX_FAILED_LOGINS)
+
+    await expect(login('ana@example.test', PASSWORD)).rejects.toThrow(
+      TooManyAttemptsError,
+    )
+  })
+
+  it('does not lock other emails', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await createAgent('luis@example.test', 'Luis', PASSWORD)
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS)
+
+    expect(await login('luis@example.test', PASSWORD)).not.toBeNull()
+  })
+
+  it('locks unknown emails too, so a lock does not reveal which emails exist', async () => {
+    await failTimes('nobody@example.test', MAX_FAILED_LOGINS)
+
+    await expect(login('nobody@example.test', PASSWORD)).rejects.toThrow(
+      TooManyAttemptsError,
+    )
+  })
+
+  it('starts counting again after a successful login', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS - 1)
+    await login('ana@example.test', PASSWORD)
+
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS - 1)
+
+    expect(await login('ana@example.test', PASSWORD)).not.toBeNull()
+  })
+
+  it('unlocks once the old failures fall out of the window', async () => {
+    await createAgent('ana@example.test', 'Ana', PASSWORD)
+    await failTimes('ana@example.test', MAX_FAILED_LOGINS)
+    await pool.query(
+      "UPDATE failed_logins SET attempted_at = now() - interval '16 minutes'",
+    )
+
+    expect(await login('ana@example.test', PASSWORD)).not.toBeNull()
   })
 })

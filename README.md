@@ -162,6 +162,7 @@ flowchart LR
 - **Closed by default.** One Fastify hook requires a logged-in agent on every route; a route opts out with `config: { public: true }`, and only health checks, login and submitting a complaint do. A route someone forgets to mark stays protected instead of open. The check lives in the API, not only in the web app, so calling the API directly does not get around it.
 - **Sessions in the database, not JWTs.** Login returns a random token; the API stores only its SHA-256 and checks it on each request. Logging out deletes the row, so the token stops working at once, which a self-contained JWT cannot do before it expires. The cost is one indexed lookup per request.
 - **Passwords hashed with scrypt, from Node itself.** No native dependency to install. An unknown email still runs a hash check, so the response time does not reveal which emails belong to agents, and both cases return the same error.
+- **Five failed logins lock the email for 15 minutes.** Attempts are counted per email, not per IP address, because every request reaches the API from the web app's server and they would all share one IP. They are stored in the database, so the count survives restarts and holds across several API instances. While locked, even the right password is refused (otherwise guessing would just continue), the API answers 429 with a `Retry-After` header, and unknown emails are locked the same way so a lock does not reveal which emails exist.
 - **The cookie never reaches page scripts.** The web app keeps the token in an `httpOnly`, `sameSite=lax` cookie (`secure` in production) and forwards it to the API from the server. After login it only redirects to a path on the same site, so a link with `?from=//other-site` cannot send the agent elsewhere.
 - **The public endpoint answers with an id only.** `POST /tickets` used to return the whole triaged ticket. Now that anyone can call it, it returns the id, and the draft and priority stay internal until an agent approves a reply.
 - **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
@@ -204,7 +205,7 @@ Port 5433 avoids clashing with a PostgreSQL already installed on the default 543
 | ------ | ----------------------- | ------------------------- | ---------------------------------------------------------------------- |
 | GET    | `/health`               |                           | API status. Public                                                     |
 | GET    | `/health/db`            |                           | Database connectivity. Public                                          |
-| POST   | `/auth/login`           | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`, or 401. Public                    |
+| POST   | `/auth/login`           | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`; 401, or 429 when locked. Public   |
 | POST   | `/auth/logout`          |                           | `204`; the token stops working                                         |
 | GET    | `/auth/me`              |                           | The logged-in agent                                                    |
 | POST   | `/documents`            | `{ "title", "text" }`     | `201 { "id" }`                                                         |
@@ -243,7 +244,7 @@ The test database (`copilot_test`) is separate from the development one, so runn
 
 - Accepts plain text only. There is no PDF or DOCX upload yet.
 - Every agent can do everything; there are no roles such as supervisor or read-only.
-- Login attempts are not rate-limited yet, so a password could be guessed by brute force. `@fastify/rate-limit` on `/auth/login` is the next step.
+- Anyone who knows an agent's email can lock that account for 15 minutes by failing five logins on purpose. That is the usual trade-off of per-account limits; adding a per-IP limit would need the web app to forward the visitor's address, since every request reaches the API from the web app's server.
 - Agents cannot change their password or be disabled from the app; that is done in the database for now.
 - Triage runs inside the request, so `POST /tickets` takes a few seconds. A job queue would let it return immediately.
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
