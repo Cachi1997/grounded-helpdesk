@@ -7,6 +7,8 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
+import { redirectIfLoggedOut } from '@/lib/auth'
+import { clearSession, saveSession } from '@/lib/session'
 import type { Answer } from '@/lib/types'
 
 export type FormState = { error: string | null }
@@ -16,7 +18,11 @@ function text(formData: FormData, name: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+// Called from catch blocks. A 401 sends the agent to the login page (redirect()
+// throws, so it must not run inside the try); anything else becomes a message
+// for the form.
 function errorMessage(err: unknown): string {
+  redirectIfLoggedOut(err)
   if (err instanceof ApiError) {
     if (err.status === 409) {
       return 'This ticket changed in the meantime. Reload to see its current state.'
@@ -33,26 +39,75 @@ function refreshTickets() {
   revalidatePath('/', 'layout')
 }
 
-export async function submitTicket(
-  _prev: FormState,
+// Only a page is allowed after login, never another site: "?from=//evil.com"
+// would otherwise send the agent away right after typing their password.
+function safeDestination(from: string): string {
+  return from.startsWith('/') && !from.startsWith('//') && !from.includes('\\')
+    ? from
+    : '/tickets'
+}
+
+export type LoginState = { error: string | null; email: string }
+
+export async function login(
+  _prev: LoginState,
   formData: FormData,
-): Promise<FormState> {
+): Promise<LoginState> {
+  const email = text(formData, 'email')
+  // Not trimmed: spaces can be part of a password.
+  const password = formData.get('password')
+  if (!email || typeof password !== 'string' || !password) {
+    return { error: 'Enter your email and password.', email }
+  }
+
+  let session
+  try {
+    session = await api.login(email, password)
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      return { error: 'Wrong email or password.', email }
+    }
+    return { error: errorMessage(err), email }
+  }
+  await saveSession(session.token, new Date(session.expiresAt))
+  // The header shows who is logged in, so the cached pages must be redrawn.
+  refreshTickets()
+  // redirect() works by throwing, so it must stay outside the try/catch.
+  redirect(safeDestination(text(formData, 'from')))
+}
+
+export async function logout() {
+  try {
+    // Ends the session in the API too, so the token stops working even if
+    // someone copied the cookie.
+    await api.logout()
+  } catch {
+    // Already expired or the API is down: the cookie is removed anyway.
+  }
+  await clearSession()
+  refreshTickets()
+  redirect('/login')
+}
+
+export type SubmitState = { error: string | null; id: string | null }
+
+export async function submitTicket(
+  _prev: SubmitState,
+  formData: FormData,
+): Promise<SubmitState> {
   const subject = text(formData, 'subject')
   const body = text(formData, 'body')
   if (!subject || !body) {
-    return { error: 'Subject and description are required.' }
+    return { error: 'Subject and description are required.', id: null }
   }
 
-  let id: string
   try {
-    const ticket = await api.submitTicket(subject, body)
-    id = ticket.id
+    const { id } = await api.submitTicket(subject, body)
+    refreshTickets()
+    return { error: null, id }
   } catch (err) {
-    return { error: errorMessage(err) }
+    return { error: errorMessage(err), id: null }
   }
-  refreshTickets()
-  // redirect() works by throwing, so it must stay outside the try/catch.
-  redirect(`/tickets/${id}`)
 }
 
 export async function approveTicket(

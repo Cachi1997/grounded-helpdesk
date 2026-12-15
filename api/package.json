@@ -9,6 +9,7 @@
     "start": "node --env-file=../.env dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "agent:create": "tsx --env-file=../.env src/scripts/create-agent.ts",
     "migrate:create": "node-pg-migrate --envPath ../.env create",
     "migrate:up": "node-pg-migrate --envPath ../.env up",
     "migrate:down": "node-pg-migrate --envPath ../.env down",

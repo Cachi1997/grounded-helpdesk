@@ -13,6 +13,7 @@ It grew out of work on a public-utility complaints system, where staff answer th
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
 - **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
 - **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a form to add documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
+- **Agents log in; customers do not.** Every API route requires an agent's session except submitting a complaint, and each approval, closure and priority change records which agent made it.
 
 ![Ticket review screen: the complaint, an editable AI-suggested reply with citations, the regulation fragments it used, and the facts and rule behind its priority](docs/review-screen.jpg)
 
@@ -55,6 +56,8 @@ POST /tickets
 }
 ```
 
+The customer gets back only `201 { "id": "..." }`. The triage stays internal; a logged-in agent sees it with `GET /tickets/:id`:
+
 ```json
 {
   "status": "awaiting_review",
@@ -73,7 +76,7 @@ POST /tickets
 
 The model only reported the facts. The priority came from the rules in code: the service is interrupted for one customer, so it is `high`. The same complaint from a whole neighbourhood comes back with `affectedScope: "area"` and becomes `urgent`. The deadlines in the draft come from the regulations, not from the model.
 
-An agent then approves the draft as is or approves an edited version, and can change the priority with a note explaining why. A complaint that needs no answer (a duplicate, spam, or a service the regulator does not cover) is closed with that reason instead, and can be reopened if it was closed by mistake.
+An agent then approves the draft as is or approves an edited version, and can change the priority with a note explaining why. The ticket records which agent did each. A complaint that needs no answer (a duplicate, spam, or a service the regulator does not cover) is closed with that reason instead, and can be reopened if it was closed by mistake.
 
 > The demo documents and complaints are in Spanish and are translated here for readability. Answers, reasons and drafts follow the language of the question or complaint.
 
@@ -111,25 +114,30 @@ flowchart LR
     D -.-> TR
 ```
 
-| Path                             | Responsibility                                                    |
-| -------------------------------- | ----------------------------------------------------------------- |
-| `api/src/index.ts`               | Starts the server; document and question routes.                  |
-| `api/src/routes/tickets.ts`      | Ticket routes, as a Fastify plugin that tests can mount alone.    |
-| `api/src/services/chunking.ts`   | Splits text into fixed-size, overlapping chunks.                  |
-| `api/src/services/embeddings.ts` | `EmbeddingProvider` interface and the Voyage implementation.      |
-| `api/src/services/ingestion.ts`  | Chunk, embed and store a document in one transaction.             |
-| `api/src/services/retrieval.ts`  | Embed a question and rank stored chunks by distance.              |
-| `api/src/services/generation.ts` | `TextGenerator` interface and the Gemini implementation.          |
-| `api/src/services/answering.ts`  | Retrieval + grounded prompt + generation.                         |
-| `api/src/services/triage.ts`     | Triage prompt, allowed categories and priorities, output parsing. |
-| `api/src/services/tickets.ts`    | Submitting, listing, approving, closing and reopening tickets.    |
-| `api/migrations/`                | Database schema, managed with node-pg-migrate.                    |
-| `api/Dockerfile`                 | Production image of the API.                                      |
-| `web/app/`                       | Next.js pages: review queue, ticket review, ask, documents.       |
-| `web/app/actions.ts`             | Server Actions: the only place the web app calls the API from.    |
-| `web/lib/api.ts`                 | Typed client for the API.                                         |
-| `web/Dockerfile`                 | Production image of the web app.                                  |
-| `db/init/`                       | Runs once when the database volume is created.                    |
+| Path                              | Responsibility                                                     |
+| --------------------------------- | ------------------------------------------------------------------ |
+| `api/src/index.ts`                | Starts the server; document and question routes.                   |
+| `api/src/routes/auth.ts`          | Login routes, and the hook that requires a session on every route. |
+| `api/src/routes/tickets.ts`       | Ticket routes, as a Fastify plugin that tests can mount alone.     |
+| `api/src/services/chunking.ts`    | Splits text into fixed-size, overlapping chunks.                   |
+| `api/src/services/embeddings.ts`  | `EmbeddingProvider` interface and the Voyage implementation.       |
+| `api/src/services/ingestion.ts`   | Chunk, embed and store a document in one transaction.              |
+| `api/src/services/retrieval.ts`   | Embed a question and rank stored chunks by distance.               |
+| `api/src/services/generation.ts`  | `TextGenerator` interface and the Gemini implementation.           |
+| `api/src/services/answering.ts`   | Retrieval + grounded prompt + generation.                          |
+| `api/src/services/triage.ts`      | Triage prompt, allowed categories and priorities, output parsing.  |
+| `api/src/services/tickets.ts`     | Submitting, listing, approving, closing and reopening tickets.     |
+| `api/src/services/auth.ts`        | Agents, login and sessions.                                        |
+| `api/src/services/passwords.ts`   | Password hashing with scrypt.                                      |
+| `api/src/scripts/create-agent.ts` | Command to add an agent.                                           |
+| `api/migrations/`                 | Database schema, managed with node-pg-migrate.                     |
+| `api/Dockerfile`                  | Production image of the API.                                       |
+| `web/app/`                        | Next.js pages: review queue, ticket review, ask, documents.        |
+| `web/app/actions.ts`              | Server Actions: the only place the web app calls the API from.     |
+| `web/lib/api.ts`                  | Typed client for the API; sends the agent's session token.         |
+| `web/proxy.ts`                    | Sends visitors without a session cookie to the login page.         |
+| `web/Dockerfile`                  | Production image of the web app.                                   |
+| `db/init/`                        | Runs once when the database volume is created.                     |
 
 ## Design decisions
 
@@ -151,6 +159,11 @@ flowchart LR
 - **The browser never calls the API.** Pages are Server Components that fetch on the server, and forms submit to Server Actions, which call the API from the Next.js server. The API needs no CORS setup and its address is never exposed to the browser, which is where authentication would sit once it exists.
 - **The agent sees why, not just what.** The ticket screen shows the facts the model read, the rule that turned them into a priority, and the numbered fragments the draft cites, so a wrong priority or an unsupported claim is visible at a glance.
 - **Closing a complaint is not the same as rejecting a draft.** A draft the agent disagrees with is edited and approved, so every complaint that needs an answer gets one. Closing without a reply needs a reason from a fixed list, enforced by the database, so closures can be counted and reviewed; a closure made by mistake can be undone.
+- **Closed by default.** One Fastify hook requires a logged-in agent on every route; a route opts out with `config: { public: true }`, and only health checks, login and submitting a complaint do. A route someone forgets to mark stays protected instead of open. The check lives in the API, not only in the web app, so calling the API directly does not get around it.
+- **Sessions in the database, not JWTs.** Login returns a random token; the API stores only its SHA-256 and checks it on each request. Logging out deletes the row, so the token stops working at once, which a self-contained JWT cannot do before it expires. The cost is one indexed lookup per request.
+- **Passwords hashed with scrypt, from Node itself.** No native dependency to install. An unknown email still runs a hash check, so the response time does not reveal which emails belong to agents, and both cases return the same error.
+- **The cookie never reaches page scripts.** The web app keeps the token in an `httpOnly`, `sameSite=lax` cookie (`secure` in production) and forwards it to the API from the server. After login it only redirects to a path on the same site, so a link with `?from=//other-site` cannot send the agent elsewhere.
+- **The public endpoint answers with an id only.** `POST /tickets` used to return the whole triaged ticket. Now that anyone can call it, it returns the id, and the draft and priority stay internal until an agent approves a reply.
 - **A human approves every reply.** Approval is a single conditional `UPDATE ... WHERE status = 'awaiting_review'`, so two agents cannot both approve the same ticket: the second one gets a 409.
 
 ## Getting started
@@ -164,6 +177,14 @@ docker compose up -d --build  # web app on http://localhost:3000, API on :3001
 
 A one-off `migrate` container applies pending migrations first, and the API starts only if they succeed, so there is no separate setup step.
 
+There is no sign-up page: agents are staff, so they are added from the command line. The password is asked for in the terminal, without echoing it:
+
+```bash
+docker compose exec api node dist/scripts/create-agent.js ana@example.com "Ana Pérez"
+```
+
+Then log in at http://localhost:3000. The "New complaint" form works without logging in, like a customer would use it.
+
 To work on the code with automatic reload, run only the database in Docker and the rest with Node.js 22+:
 
 ```bash
@@ -172,26 +193,32 @@ npm install
 npm run migrate:up -w api
 npm run dev -w api            # API on http://localhost:3001
 npm run dev -w web            # web app on http://localhost:3000, in a second terminal
+npm run agent:create -w api -- ana@example.com "Ana Pérez"   # once, to be able to log in
 ```
 
 Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the containers first (`docker compose stop web api`), since they use the same ports.
 
 ### Endpoints
 
-| Method | Path                    | Body                     | Returns                                                                |
-| ------ | ----------------------- | ------------------------ | ---------------------------------------------------------------------- |
-| GET    | `/health`               |                          | API status                                                             |
-| GET    | `/health/db`            |                          | Database connectivity                                                  |
-| POST   | `/documents`            | `{ "title", "text" }`    | `201 { "id" }`                                                         |
-| POST   | `/search`               | `{ "question" }`         | Closest chunks, no LLM call                                            |
-| POST   | `/ask`                  | `{ "question" }`         | `{ "answer", "sources" }`                                              |
-| POST   | `/tickets`              | `{ "subject", "body" }`  | `201`, the triaged ticket                                              |
-| GET    | `/tickets?status=`      |                          | Tickets in a status, most urgent first. Default: under review          |
-| GET    | `/tickets/:id`          |                          | One ticket                                                             |
-| POST   | `/tickets/:id/priority` | `{ "priority", "note" }` | Overrides the computed priority                                        |
-| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`   | Approves the draft, or the edited reply if one is sent                 |
-| POST   | `/tickets/:id/close`    | `{ "reason", "note"? }`  | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
-| POST   | `/tickets/:id/reopen`   |                          | Puts a closed ticket back in the queue                                 |
+| Method | Path                    | Body                      | Returns                                                                |
+| ------ | ----------------------- | ------------------------- | ---------------------------------------------------------------------- |
+| GET    | `/health`               |                           | API status. Public                                                     |
+| GET    | `/health/db`            |                           | Database connectivity. Public                                          |
+| POST   | `/auth/login`           | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`, or 401. Public                    |
+| POST   | `/auth/logout`          |                           | `204`; the token stops working                                         |
+| GET    | `/auth/me`              |                           | The logged-in agent                                                    |
+| POST   | `/documents`            | `{ "title", "text" }`     | `201 { "id" }`                                                         |
+| POST   | `/search`               | `{ "question" }`          | Closest chunks, no LLM call                                            |
+| POST   | `/ask`                  | `{ "question" }`          | `{ "answer", "sources" }`                                              |
+| POST   | `/tickets`              | `{ "subject", "body" }`   | `201 { "id" }`. Public                                                 |
+| GET    | `/tickets?status=`      |                           | Tickets in a status, most urgent first. Default: under review          |
+| GET    | `/tickets/:id`          |                           | One ticket                                                             |
+| POST   | `/tickets/:id/priority` | `{ "priority", "note" }`  | Overrides the computed priority                                        |
+| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`    | Approves the draft, or the edited reply if one is sent                 |
+| POST   | `/tickets/:id/close`    | `{ "reason", "note"? }`   | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
+| POST   | `/tickets/:id/reopen`   |                           | Puts a closed ticket back in the queue                                 |
+
+Every route not marked public needs an `Authorization: Bearer <token>` header with the token from `/auth/login`, and answers 401 without a valid one. Sessions last 8 hours.
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
 
@@ -206,7 +233,7 @@ npm test -w api
 
 - **Unit tests** for chunking, for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
 - **Integration tests** for ingestion, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
-- **Route tests** mount the ticket routes on their own and send requests in memory with Fastify's `inject()`, checking validation, 404 and 409 responses.
+- **Route tests** mount the routes on their own with the same login hook as the real app and send requests in memory with Fastify's `inject()`, checking validation, 401, 404 and 409 responses.
 
 The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your data. Docker must be running.
 
@@ -215,7 +242,9 @@ The test database (`copilot_test`) is separate from the development one, so runn
 ## Known limitations
 
 - Accepts plain text only. There is no PDF or DOCX upload yet.
-- No authentication.
+- Every agent can do everything; there are no roles such as supervisor or read-only.
+- Login attempts are not rate-limited yet, so a password could be guessed by brute force. `@fastify/rate-limit` on `/auth/login` is the next step.
+- Agents cannot change their password or be disabled from the app; that is done in the database for now.
 - Triage runs inside the request, so `POST /tickets` takes a few seconds. A job queue would let it return immediately.
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.

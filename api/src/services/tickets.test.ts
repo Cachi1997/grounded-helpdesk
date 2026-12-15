@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { pool } from '../db.js'
+import { createAgent } from './auth.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
 import { ingestDocument } from './ingestion.js'
@@ -71,8 +72,14 @@ async function submitWithPriority(
   )
 }
 
+// The agent who reviews tickets in these tests.
+let agentId: string
+
 beforeEach(async () => {
-  await pool.query('TRUNCATE documents, tickets CASCADE')
+  await pool.query('TRUNCATE documents, tickets, agents CASCADE')
+  agentId = (
+    await createAgent('ana@example.test', 'Ana', 'a long test password')
+  ).id
 })
 
 afterAll(async () => {
@@ -178,19 +185,20 @@ describe('reviewing a ticket', () => {
   it('approves the draft as is when no edited reply is given', async () => {
     const { id } = await submitWithPriority('No water', 'high')
 
-    const ticket = await approveTicket(id)
+    const ticket = await approveTicket(id, agentId)
 
     expect(ticket?.status).toBe('approved')
     expect(ticket?.finalReply).toBe(
       'Cuts must be announced 48 hours in advance [1].',
     )
     expect(ticket?.reviewedAt).toBeInstanceOf(Date)
+    expect(ticket?.reviewedBy).toBe('Ana')
   })
 
   it("approves with the agent's edited reply", async () => {
     const { id } = await submitWithPriority('No water', 'high')
 
-    const ticket = await approveTicket(id, 'Edited reply.')
+    const ticket = await approveTicket(id, agentId, 'Edited reply.')
 
     expect(ticket?.finalReply).toBe('Edited reply.')
     expect(ticket?.draftReply).toBe(
@@ -201,28 +209,36 @@ describe('reviewing a ticket', () => {
   it('closes a ticket without a reply, keeping the reason and the note', async () => {
     const { id } = await submitWithPriority('No water', 'high')
 
-    const ticket = await closeTicket(id, 'duplicate', 'Same as yesterday.')
+    const ticket = await closeTicket(
+      id,
+      agentId,
+      'duplicate',
+      'Same as yesterday.',
+    )
 
     expect(ticket?.status).toBe('closed')
     expect(ticket?.closeReason).toBe('duplicate')
     expect(ticket?.reviewNote).toBe('Same as yesterday.')
     expect(ticket?.finalReply).toBeNull()
     expect(ticket?.reviewedAt).toBeInstanceOf(Date)
+    expect(ticket?.reviewedBy).toBe('Ana')
   })
 
   it('refuses to review a ticket that is no longer awaiting review', async () => {
     const { id } = await submitWithPriority('No water', 'high')
-    await approveTicket(id)
+    await approveTicket(id, agentId)
 
-    await expect(approveTicket(id)).rejects.toThrow(TicketStateError)
-    await expect(closeTicket(id, 'spam')).rejects.toThrow(TicketStateError)
+    await expect(approveTicket(id, agentId)).rejects.toThrow(TicketStateError)
+    await expect(closeTicket(id, agentId, 'spam')).rejects.toThrow(
+      TicketStateError,
+    )
   })
 
   it('returns null for a ticket that does not exist', async () => {
     const missing = '00000000-0000-0000-0000-000000000000'
 
-    expect(await approveTicket(missing)).toBeNull()
-    expect(await closeTicket(missing, 'spam')).toBeNull()
+    expect(await approveTicket(missing, agentId)).toBeNull()
+    expect(await closeTicket(missing, agentId, 'spam')).toBeNull()
     expect(await reopenTicket(missing)).toBeNull()
   })
 })
@@ -230,7 +246,7 @@ describe('reviewing a ticket', () => {
 describe('reopenTicket', () => {
   it('puts a closed ticket back in the review queue', async () => {
     const { id } = await submitWithPriority('No water', 'high')
-    await closeTicket(id, 'not_our_service', 'Closed by mistake.')
+    await closeTicket(id, agentId, 'not_our_service', 'Closed by mistake.')
 
     const ticket = await reopenTicket(id)
 
@@ -239,6 +255,7 @@ describe('reopenTicket', () => {
       closeReason: null,
       reviewNote: null,
       reviewedAt: null,
+      reviewedBy: null,
       priority: 'high',
       draftReply: 'Cuts must be announced 48 hours in advance [1].',
     })
@@ -250,7 +267,7 @@ describe('reopenTicket', () => {
   it('only reopens closed tickets', async () => {
     const waiting = await submitWithPriority('Waiting', 'high')
     const approved = await submitWithPriority('Approved', 'high')
-    await approveTicket(approved.id)
+    await approveTicket(approved.id, agentId)
 
     // An approved reply may already have reached the customer.
     await expect(reopenTicket(waiting.id)).rejects.toThrow(TicketStateError)
@@ -264,6 +281,7 @@ describe('changePriority', () => {
 
     const ticket = await changePriority(
       id,
+      agentId,
       'urgent',
       'The address is a hospital.',
     )
@@ -271,6 +289,7 @@ describe('changePriority', () => {
     expect(ticket).toMatchObject({
       priority: 'urgent',
       priorityNote: 'The address is a hospital.',
+      priorityChangedBy: 'Ana',
       suggestedPriority: 'high',
       priorityRule: 'customer_outage',
     })
@@ -280,7 +299,12 @@ describe('changePriority', () => {
     await submitWithPriority('First high', 'high')
     const { id } = await submitWithPriority('Second high', 'high')
 
-    await changePriority(id, 'urgent', 'Reported by several neighbours.')
+    await changePriority(
+      id,
+      agentId,
+      'urgent',
+      'Reported by several neighbours.',
+    )
 
     expect(
       (await listTickets('awaiting_review')).map((t) => t.subject),
@@ -289,10 +313,10 @@ describe('changePriority', () => {
 
   it('refuses to change a ticket that was already reviewed', async () => {
     const { id } = await submitWithPriority('No water', 'high')
-    await approveTicket(id)
+    await approveTicket(id, agentId)
 
-    await expect(changePriority(id, 'low', 'Too late.')).rejects.toThrow(
-      TicketStateError,
-    )
+    await expect(
+      changePriority(id, agentId, 'low', 'Too late.'),
+    ).rejects.toThrow(TicketStateError)
   })
 })

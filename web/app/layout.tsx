@@ -2,6 +2,8 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Suspense } from 'react'
 import { Nav, NavLinks } from '@/components/nav'
+import { logout } from '@/app/actions'
+import { getCurrentAgent } from '@/lib/auth'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -28,13 +30,46 @@ export default function RootLayout({
                 Grounded Helpdesk
               </span>
             </Link>
-            <Suspense fallback={<NavLinks pathname="" />}>
-              <Nav />
+            {/* Who is logged in depends on the request's cookie, so this part
+                streams in; the fallback shows only the public links. */}
+            <Suspense fallback={<NavLinks pathname="" signedIn={false} />}>
+              <HeaderContent />
             </Suspense>
           </div>
         </header>
         <main className="mx-auto max-w-5xl px-6 py-8">{children}</main>
       </body>
     </html>
+  )
+}
+
+async function HeaderContent() {
+  const agent = await getCurrentAgent()
+  return (
+    <>
+      <Nav signedIn={agent !== null} />
+      <div className="ml-auto flex items-center gap-3 text-sm">
+        {agent ? (
+          <>
+            <span className="text-slate-600">{agent.name}</span>
+            <form action={logout}>
+              <button
+                type="submit"
+                className="rounded-md px-3 py-1.5 font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Log out
+              </button>
+            </form>
+          </>
+        ) : (
+          <Link
+            href="/login"
+            className="rounded-md px-3 py-1.5 font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Agent login
+          </Link>
+        )}
+      </div>
+    </>
   )
 }

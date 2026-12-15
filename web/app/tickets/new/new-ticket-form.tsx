@@ -1,12 +1,42 @@
 'use client'
 
-import { useActionState } from 'react'
-import { submitTicket, type FormState } from '@/app/actions'
+import { useActionState, useState } from 'react'
+import { submitTicket, type SubmitState } from '@/app/actions'
 
-const initial: FormState = { error: null }
+const initial: SubmitState = { error: null, id: null }
 
+// A new key gives a fresh, empty form after "Send another complaint".
 export function NewTicketForm() {
+  const [key, setKey] = useState(0)
+  return <Form key={key} onReset={() => setKey((k) => k + 1)} />
+}
+
+function Form({ onReset }: { onReset: () => void }) {
   const [state, action, pending] = useActionState(submitTicket, initial)
+
+  // The customer gets a reference number, not the ticket: the triage and the
+  // draft are internal until an agent approves a reply.
+  if (state.id) {
+    return (
+      <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-sm text-emerald-900">
+        <p className="font-medium">We received your complaint.</p>
+        <p>
+          Your reference number is{' '}
+          <span className="font-mono font-semibold">
+            {state.id.slice(0, 8).toUpperCase()}
+          </span>
+          . An agent will review it and you will get a reply.
+        </p>
+        <button
+          type="button"
+          onClick={onReset}
+          className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 font-medium text-emerald-900 hover:bg-emerald-100"
+        >
+          Send another complaint
+        </button>
+      </div>
+    )
+  }
 
   return (
     <form

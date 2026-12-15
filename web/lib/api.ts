@@ -1,8 +1,12 @@
 // Talks to the Fastify API. Only imported from Server Components and Server
 // Actions, so the browser never calls the API directly: no CORS setup is
 // needed and the API address is not exposed to the client.
+//
+// Every request carries the logged-in agent's token, read from the session
+// cookie. Without a valid one the API answers 401.
 
-import type { Answer, Ticket, TicketStatus } from './types'
+import { getSessionToken } from './session'
+import type { Agent, Answer, Session, Ticket, TicketStatus } from './types'
 
 const API_URL = process.env.API_URL ?? 'http://localhost:3001'
 
@@ -16,12 +20,14 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (init?.body) headers['Content-Type'] = 'application/json'
+  const token = await getSessionToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+
   let res: Response
   try {
-    res = await fetch(`${API_URL}${path}`, {
-      ...init,
-      headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
-    })
+    res = await fetch(`${API_URL}${path}`, { ...init, headers })
   } catch {
     throw new ApiError(
       503,
@@ -29,6 +35,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     )
   }
 
+  if (res.status === 204) return undefined as T
   const data = await res.json().catch(() => null)
   if (!res.ok) {
     // Fastify errors look like { statusCode, error, message }.
@@ -48,13 +55,18 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
+  login: (email: string, password: string) =>
+    post<Session>('/auth/login', { email, password }),
+  logout: () => post<void>('/auth/logout'),
+  me: () => request<Agent>('/auth/me'),
   listTickets: (status: TicketStatus) =>
     request<{ tickets: Ticket[] }>(`/tickets?status=${status}`).then(
       (r) => r.tickets,
     ),
   getTicket: (id: string) => request<Ticket>(`/tickets/${id}`),
+  // Public: the API only answers with the new ticket's id.
   submitTicket: (subject: string, body: string) =>
-    post<Ticket>('/tickets', { subject, body }),
+    post<{ id: string }>('/tickets', { subject, body }),
   approveTicket: (id: string, reply?: string) =>
     post<Ticket>(
       `/tickets/${id}/approve`,

@@ -1,5 +1,6 @@
 import Fastify from 'fastify'
 import { pool } from './db.js'
+import { addAuthentication, authRoutes } from './routes/auth.js'
 import { ticketRoutes } from './routes/tickets.js'
 import { answerQuestion } from './services/answering.js'
 import { createVoyageEmbeddingProvider } from './services/embeddings.js'
@@ -23,8 +24,14 @@ if (!geminiKey) {
 }
 const generator = createGeminiTextGenerator(geminiKey)
 
-fastify.get('/health', async () => ({ status: 'ok' }))
-fastify.get('/health/db', async () => {
+// From here on every route requires a logged-in agent, except the ones marked
+// { public: true }.
+addAuthentication(fastify)
+
+fastify.get('/health', { config: { public: true } }, async () => ({
+  status: 'ok',
+}))
+fastify.get('/health/db', { config: { public: true } }, async () => {
   await pool.query('SELECT 1')
   return { db: 'ok' }
 })
@@ -89,6 +96,7 @@ fastify.post<{ Body: { question: string } }>(
   },
 )
 
+fastify.register(authRoutes)
 fastify.register(ticketRoutes, { voyage, generator })
 
 fastify.listen({ port: 3001, host: '0.0.0.0' }, (err, address) => {

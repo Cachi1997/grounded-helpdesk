@@ -7,7 +7,8 @@ export default function NewTicketPage() {
         <h1 className="text-2xl font-semibold tracking-tight">New complaint</h1>
         <p className="mt-1 text-sm text-slate-600">
           It is classified, prioritized and given a suggested reply based on the
-          loaded regulations, then it waits in the review queue for an agent.
+          loaded regulations, then it waits in the review queue for an agent. No
+          account needed.
         </p>
       </div>
       <div className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">

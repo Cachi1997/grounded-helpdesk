@@ -53,6 +53,7 @@ export interface Ticket {
   priorityRule: PriorityRule | null
   priority: Priority | null
   priorityNote: string | null
+  priorityChangedBy: string | null
   triageReason: string | null
   draftReply: string | null
   sources: Source[]
@@ -62,6 +63,19 @@ export interface Ticket {
   errorMessage: string | null
   createdAt: string
   reviewedAt: string | null
+  reviewedBy: string | null
+}
+
+export interface Agent {
+  id: string
+  email: string
+  name: string
+}
+
+export interface Session {
+  token: string
+  agent: Agent
+  expiresAt: string
 }
 
 export interface Answer {

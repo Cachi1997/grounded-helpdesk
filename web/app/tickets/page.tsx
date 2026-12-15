@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 import { LocalTime } from '@/components/local-time'
 import { PriorityBadge } from '@/components/priority-badge'
 import { api } from '@/lib/api'
+import { redirectIfLoggedOut } from '@/lib/auth'
 import { CATEGORY_LABELS, STATUS_LABELS } from '@/lib/labels'
 import { STATUSES, type TicketStatus } from '@/lib/types'
 
@@ -39,7 +40,10 @@ export default function QueuePage({
 
 async function Queue({ searchParams }: { searchParams: SearchParams }) {
   const status = parseStatus((await searchParams).status)
-  const tickets = await api.listTickets(status)
+  const tickets = await api.listTickets(status).catch((err) => {
+    redirectIfLoggedOut(err)
+    throw err
+  })
 
   return (
     <>

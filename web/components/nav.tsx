@@ -28,10 +28,19 @@ function isActive(href: string, pathname: string): boolean {
   return pathname.startsWith(href)
 }
 
-export function NavLinks({ pathname }: { pathname: string }) {
+// Without a session only the customer demo is shown: the agent pages would
+// just send you to the login page.
+export function NavLinks({
+  pathname,
+  signedIn,
+}: {
+  pathname: string
+  signedIn: boolean
+}) {
+  const groups = signedIn ? GROUPS : GROUPS.filter((g) => g.label !== 'Agent')
   return (
     <nav className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      {GROUPS.map((group, i) => (
+      {groups.map((group, i) => (
         <div
           key={group.label}
           className={`flex items-center gap-1 ${i > 0 ? 'border-l border-slate-200 pl-4' : ''}`}
@@ -59,7 +68,7 @@ export function NavLinks({ pathname }: { pathname: string }) {
 }
 
 // The current URL is only known at request time, so the layout renders this
-// inside <Suspense>, with the links (none highlighted) as the fallback.
-export function Nav() {
-  return <NavLinks pathname={usePathname()} />
+// inside <Suspense>.
+export function Nav({ signedIn }: { signedIn: boolean }) {
+  return <NavLinks pathname={usePathname()} signedIn={signedIn} />
 }

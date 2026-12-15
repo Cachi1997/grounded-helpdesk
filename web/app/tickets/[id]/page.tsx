@@ -11,6 +11,7 @@ import {
   reopenTicket,
 } from '@/app/actions'
 import { api, ApiError } from '@/lib/api'
+import { redirectIfLoggedOut } from '@/lib/auth'
 import {
   CATEGORY_LABELS,
   CLOSE_REASON_LABELS,
@@ -44,6 +45,7 @@ async function loadTicket(id: string): Promise<Ticket> {
   try {
     return await api.getTicket(id)
   } catch (err) {
+    redirectIfLoggedOut(err)
     // 404: no such ticket. 400: the id is not a valid uuid.
     if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
       notFound()
@@ -73,6 +75,7 @@ async function TicketDetail({ params }: { params: Params }) {
           {ticket.reviewedAt && (
             <>
               {' · '}Reviewed <LocalTime iso={ticket.reviewedAt} />
+              {ticket.reviewedBy && <> by {ticket.reviewedBy}</>}
             </>
           )}
         </p>
@@ -180,7 +183,9 @@ async function TicketDetail({ params }: { params: Params }) {
             </dl>
             {ticket.priorityNote && (
               <p className="mt-3 rounded-md bg-slate-50 p-2 text-sm text-slate-700">
-                <span className="font-medium">Changed by agent:</span>{' '}
+                <span className="font-medium">
+                  Changed by {ticket.priorityChangedBy ?? 'an agent'}:
+                </span>{' '}
                 {ticket.priorityNote}
               </p>
             )}

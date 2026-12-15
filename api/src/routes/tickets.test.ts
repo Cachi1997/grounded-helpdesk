@@ -1,8 +1,10 @@
-import Fastify from 'fastify'
+import Fastify, { type InjectOptions } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { pool } from '../db.js'
+import { createAgent, login } from '../services/auth.js'
 import type { EmbeddingProvider } from '../services/embeddings.js'
 import type { TextGenerator } from '../services/generation.js'
+import { addAuthentication, authRoutes } from './auth.js'
 import { ticketRoutes } from './tickets.js'
 
 const fakeEmbeddings: EmbeddingProvider = {
@@ -26,13 +28,27 @@ const fakeGenerator: TextGenerator = {
   },
 }
 
-// Only the ticket routes, with fakes. inject() sends requests to it in memory,
-// without opening a port.
+// The ticket routes with the same login check as the real app, and fakes for
+// Voyage and Gemini. inject() sends requests to it in memory, without opening
+// a port.
 const app = Fastify()
+addAuthentication(app)
+app.register(authRoutes)
 app.register(ticketRoutes, { voyage: fakeEmbeddings, generator: fakeGenerator })
 
+// A logged-in agent's token, renewed before each test.
+let token: string
+
+// Sends a request as the logged-in agent.
+function send(options: InjectOptions) {
+  return app.inject({
+    ...options,
+    headers: { ...options.headers, authorization: `Bearer ${token}` },
+  })
+}
+
 async function createTicket(): Promise<string> {
-  const response = await app.inject({
+  const response = await send({
     method: 'POST',
     url: '/tickets',
     payload: { subject: 'Wrong bill', body: 'I was charged twice.' },
@@ -45,7 +61,9 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await pool.query('TRUNCATE documents, tickets CASCADE')
+  await pool.query('TRUNCATE documents, tickets, agents CASCADE')
+  await createAgent('ana@example.test', 'Ana', 'a long test password')
+  token = (await login('ana@example.test', 'a long test password'))!.token
 })
 
 afterAll(async () => {
@@ -54,7 +72,8 @@ afterAll(async () => {
 })
 
 describe('ticket routes', () => {
-  it('creates a ticket and shows it in the review queue', async () => {
+  it('lets anyone submit a complaint, answering only with its id', async () => {
+    // No login: customers do not have accounts.
     const created = await app.inject({
       method: 'POST',
       url: '/tickets',
@@ -62,20 +81,45 @@ describe('ticket routes', () => {
     })
 
     expect(created.statusCode).toBe(201)
-    expect(created.json()).toMatchObject({
-      status: 'awaiting_review',
-      category: 'billing',
-      priority: 'medium',
-    })
+    // The draft and the triage stay internal until an agent approves a reply.
+    expect(Object.keys(created.json())).toEqual(['id'])
 
-    const queue = await app.inject({ method: 'GET', url: '/tickets' })
-    expect(queue.json().tickets.map((t: { id: string }) => t.id)).toEqual([
-      created.json().id,
+    const queue = await send({ method: 'GET', url: '/tickets' })
+    expect(queue.json().tickets).toMatchObject([
+      {
+        id: created.json().id,
+        status: 'awaiting_review',
+        category: 'billing',
+        priority: 'medium',
+      },
     ])
   })
 
-  it('rejects a complaint without a body', async () => {
+  it.each([
+    ['GET', '/tickets'],
+    ['GET', '/tickets/00000000-0000-0000-0000-000000000000'],
+    ['POST', '/tickets/00000000-0000-0000-0000-000000000000/approve'],
+    ['POST', '/tickets/00000000-0000-0000-0000-000000000000/close'],
+    ['POST', '/tickets/00000000-0000-0000-0000-000000000000/reopen'],
+    ['POST', '/tickets/00000000-0000-0000-0000-000000000000/priority'],
+  ] as const)('requires a logged-in agent for %s %s', async (method, url) => {
+    const response = await app.inject({ method, url })
+
+    expect(response.statusCode).toBe(401)
+  })
+
+  it('rejects a token that is not a valid session', async () => {
     const response = await app.inject({
+      method: 'GET',
+      url: '/tickets',
+      headers: { authorization: 'Bearer made-up-token' },
+    })
+
+    expect(response.statusCode).toBe(401)
+  })
+
+  it('rejects a complaint without a body', async () => {
+    const response = await send({
       method: 'POST',
       url: '/tickets',
       payload: { subject: 'Wrong bill' },
@@ -85,13 +129,13 @@ describe('ticket routes', () => {
   })
 
   it('rejects an id that is not a UUID', async () => {
-    const response = await app.inject({ method: 'GET', url: '/tickets/123' })
+    const response = await send({ method: 'GET', url: '/tickets/123' })
 
     expect(response.statusCode).toBe(400)
   })
 
   it('returns 404 for a ticket that does not exist', async () => {
-    const response = await app.inject({
+    const response = await send({
       method: 'GET',
       url: '/tickets/00000000-0000-0000-0000-000000000000',
     })
@@ -102,20 +146,23 @@ describe('ticket routes', () => {
   it('approves without a body, using the draft', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/approve`,
     })
 
     expect(response.statusCode).toBe(200)
-    expect(response.json().finalReply).toBe('We will review your bill.')
+    expect(response.json()).toMatchObject({
+      finalReply: 'We will review your bill.',
+      reviewedBy: 'Ana',
+    })
   })
 
   it('returns 409 when approving a ticket twice', async () => {
     const id = await createTicket()
-    await app.inject({ method: 'POST', url: `/tickets/${id}/approve` })
+    await send({ method: 'POST', url: `/tickets/${id}/approve` })
 
-    const second = await app.inject({
+    const second = await send({
       method: 'POST',
       url: `/tickets/${id}/approve`,
     })
@@ -126,7 +173,7 @@ describe('ticket routes', () => {
   it('lets an agent change the priority with a note', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/priority`,
       payload: { priority: 'urgent', note: 'Charged twice to a hospital.' },
@@ -142,7 +189,7 @@ describe('ticket routes', () => {
   it('requires a note to change the priority', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/priority`,
       payload: { priority: 'urgent' },
@@ -154,7 +201,7 @@ describe('ticket routes', () => {
   it('closes a ticket with a reason from the list', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/close`,
       payload: { reason: 'spam' },
@@ -173,7 +220,7 @@ describe('ticket routes', () => {
   ])('refuses to close a ticket %s', async (_case, payload) => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/close`,
       payload,
@@ -184,13 +231,13 @@ describe('ticket routes', () => {
 
   it('reopens a closed ticket', async () => {
     const id = await createTicket()
-    await app.inject({
+    await send({
       method: 'POST',
       url: `/tickets/${id}/close`,
       payload: { reason: 'duplicate' },
     })
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/reopen`,
     })
@@ -202,7 +249,7 @@ describe('ticket routes', () => {
   it('returns 409 when reopening a ticket that is not closed', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/reopen`,
     })
@@ -213,7 +260,7 @@ describe('ticket routes', () => {
   it('rejects a priority that is not on the list', async () => {
     const id = await createTicket()
 
-    const response = await app.inject({
+    const response = await send({
       method: 'POST',
       url: `/tickets/${id}/priority`,
       payload: { priority: 'critical', note: 'Very bad.' },

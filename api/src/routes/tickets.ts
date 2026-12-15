@@ -17,6 +17,7 @@ import {
   type TicketStatus,
 } from '../services/tickets.js'
 import { PRIORITIES, type Priority } from '../services/triage.js'
+import { currentAgent } from './auth.js'
 
 export interface TicketRoutesOptions {
   voyage: EmbeddingProvider
@@ -35,9 +36,14 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
 ) => {
   // Receives a complaint, triages it and drafts a reply. Always 201: even if
   // the automatic triage fails, the complaint itself was received and stored.
+  //
+  // The only public ticket route: customers send complaints without an
+  // account. It answers with the id alone, because the triage and the draft
+  // are internal until an agent approves a reply.
   fastify.post<{ Body: { subject: string; body: string } }>(
     '/tickets',
     {
+      config: { public: true },
       schema: {
         body: {
           type: 'object',
@@ -62,7 +68,7 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
           'ticket triage failed',
         )
       }
-      return reply.code(201).send(ticket)
+      return reply.code(201).send({ id: ticket.id })
     },
   )
 
@@ -114,7 +120,12 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
     },
     async (req, reply) =>
       respond(reply, () =>
-        changePriority(req.params.id, req.body.priority, req.body.note),
+        changePriority(
+          req.params.id,
+          currentAgent(req).id,
+          req.body.priority,
+          req.body.note,
+        ),
       ),
   )
 
@@ -133,7 +144,9 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
       },
     },
     async (req, reply) =>
-      respond(reply, () => approveTicket(req.params.id, req.body?.reply)),
+      respond(reply, () =>
+        approveTicket(req.params.id, currentAgent(req).id, req.body?.reply),
+      ),
   )
 
   // Closes a ticket without replying. The reason is required and must be on
@@ -158,7 +171,12 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
     },
     async (req, reply) =>
       respond(reply, () =>
-        closeTicket(req.params.id, req.body.reason, req.body.note),
+        closeTicket(
+          req.params.id,
+          currentAgent(req).id,
+          req.body.reason,
+          req.body.note,
+        ),
       ),
   )
 

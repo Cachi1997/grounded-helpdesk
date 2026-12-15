@@ -46,6 +46,8 @@ export interface Ticket {
   // it, explaining why in priorityNote.
   priority: Priority | null
   priorityNote: string | null
+  // Name of the agent who changed the priority, if one did.
+  priorityChangedBy: string | null
   triageReason: string | null
   draftReply: string | null
   sources: SearchResult[]
@@ -55,6 +57,8 @@ export interface Ticket {
   errorMessage: string | null
   createdAt: Date
   reviewedAt: Date | null
+  // Name of the agent who approved or closed the ticket.
+  reviewedBy: string | null
 }
 
 // Thrown when a review action does not fit the ticket's current status, for
@@ -75,6 +79,7 @@ function toTicket(row: Record<string, any>): Ticket {
     priorityRule: row.priority_rule,
     priority: row.priority,
     priorityNote: row.priority_note,
+    priorityChangedBy: row.priority_changed_by_name ?? null,
     triageReason: row.triage_reason,
     draftReply: row.draft_reply,
     sources: row.sources,
@@ -84,6 +89,7 @@ function toTicket(row: Record<string, any>): Ticket {
     errorMessage: row.error_message,
     createdAt: row.created_at,
     reviewedAt: row.reviewed_at,
+    reviewedBy: row.reviewed_by_name ?? null,
   }
 }
 
@@ -157,8 +163,20 @@ export async function submitTicket(
   }
 }
 
+// Every read brings the names of the agents involved along with the ticket.
+const SELECT_TICKETS = `
+  SELECT tickets.*,
+         reviewer.name AS reviewed_by_name,
+         priority_changer.name AS priority_changed_by_name
+  FROM tickets
+  LEFT JOIN agents reviewer ON reviewer.id = tickets.reviewed_by
+  LEFT JOIN agents priority_changer
+    ON priority_changer.id = tickets.priority_changed_by`
+
 export async function getTicket(id: string): Promise<Ticket | null> {
-  const result = await pool.query('SELECT * FROM tickets WHERE id = $1', [id])
+  const result = await pool.query(`${SELECT_TICKETS} WHERE tickets.id = $1`, [
+    id,
+  ])
   return result.rows.length > 0 ? toTicket(result.rows[0]) : null
 }
 
@@ -166,7 +184,7 @@ export async function getTicket(id: string): Promise<Ticket | null> {
 // oldest first, so nobody waits behind newer complaints.
 export async function listTickets(status: TicketStatus): Promise<Ticket[]> {
   const result = await pool.query(
-    `SELECT * FROM tickets
+    `${SELECT_TICKETS}
      WHERE status = $1
      ORDER BY array_position($2::text[], priority), created_at`,
     [status, PRIORITIES],
@@ -177,6 +195,7 @@ export async function listTickets(status: TicketStatus): Promise<Ticket[]> {
 // Approves the draft as is, or with the agent's edited text.
 export async function approveTicket(
   id: string,
+  agentId: string,
   editedReply?: string,
 ): Promise<Ticket | null> {
   // The status check is part of the UPDATE itself, so two agents approving the
@@ -184,14 +203,14 @@ export async function approveTicket(
   const result = await pool.query(
     `UPDATE tickets
      SET status = 'approved',
-         final_reply = COALESCE($2, draft_reply),
+         final_reply = COALESCE($3, draft_reply),
+         reviewed_by = $2,
          reviewed_at = now(),
          updated_at = now()
-     WHERE id = $1 AND status = 'awaiting_review'
-     RETURNING *`,
-    [id, editedReply ?? null],
+     WHERE id = $1 AND status = 'awaiting_review'`,
+    [id, agentId, editedReply ?? null],
   )
-  if (result.rows.length > 0) return toTicket(result.rows[0])
+  if (result.rowCount) return getTicket(id)
   return explainReviewFailure(id)
 }
 
@@ -199,21 +218,22 @@ export async function approveTicket(
 // list so closures can be counted later.
 export async function closeTicket(
   id: string,
+  agentId: string,
   reason: CloseReason,
   note?: string,
 ): Promise<Ticket | null> {
   const result = await pool.query(
     `UPDATE tickets
      SET status = 'closed',
-         close_reason = $2,
-         review_note = $3,
+         close_reason = $3,
+         review_note = $4,
+         reviewed_by = $2,
          reviewed_at = now(),
          updated_at = now()
-     WHERE id = $1 AND status = 'awaiting_review'
-     RETURNING *`,
-    [id, reason, note ?? null],
+     WHERE id = $1 AND status = 'awaiting_review'`,
+    [id, agentId, reason, note ?? null],
   )
-  if (result.rows.length > 0) return toTicket(result.rows[0])
+  if (result.rowCount) return getTicket(id)
   return explainReviewFailure(id)
 }
 
@@ -226,13 +246,13 @@ export async function reopenTicket(id: string): Promise<Ticket | null> {
      SET status = 'awaiting_review',
          close_reason = NULL,
          review_note = NULL,
+         reviewed_by = NULL,
          reviewed_at = NULL,
          updated_at = now()
-     WHERE id = $1 AND status = 'closed'
-     RETURNING *`,
+     WHERE id = $1 AND status = 'closed'`,
     [id],
   )
-  if (result.rows.length > 0) return toTicket(result.rows[0])
+  if (result.rowCount) return getTicket(id)
   return explainStateFailure(id, 'only closed tickets can be reopened')
 }
 
@@ -241,17 +261,20 @@ export async function reopenTicket(id: string): Promise<Ticket | null> {
 // leaves a reason; the suggested priority and its rule are kept for audit.
 export async function changePriority(
   id: string,
+  agentId: string,
   priority: Priority,
   note: string,
 ): Promise<Ticket | null> {
   const result = await pool.query(
     `UPDATE tickets
-     SET priority = $2, priority_note = $3, updated_at = now()
-     WHERE id = $1 AND status = 'awaiting_review'
-     RETURNING *`,
-    [id, priority, note],
+     SET priority = $3,
+         priority_note = $4,
+         priority_changed_by = $2,
+         updated_at = now()
+     WHERE id = $1 AND status = 'awaiting_review'`,
+    [id, agentId, priority, note],
   )
-  if (result.rows.length > 0) return toTicket(result.rows[0])
+  if (result.rowCount) return getTicket(id)
   return explainReviewFailure(id)
 }
 
