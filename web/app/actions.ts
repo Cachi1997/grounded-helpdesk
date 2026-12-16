@@ -150,6 +150,16 @@ export async function closeTicket(
   return { error: null }
 }
 
+export async function retryTriage(id: string): Promise<FormState> {
+  try {
+    await api.retryTriage(id)
+  } catch (err) {
+    return { error: errorMessage(err) }
+  }
+  refreshTickets()
+  return { error: null }
+}
+
 export async function reopenTicket(id: string): Promise<FormState> {
   try {
     await api.reopenTicket(id)

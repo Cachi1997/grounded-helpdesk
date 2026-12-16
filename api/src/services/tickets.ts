@@ -1,12 +1,6 @@
 import { pool } from '../db.js'
-import { MAX_DISTANCE } from './answering.js'
-import type { EmbeddingProvider } from './embeddings.js'
-import type { TextGenerator } from './generation.js'
-import { searchChunks, type SearchResult } from './retrieval.js'
+import type { SearchResult } from './retrieval.js'
 import {
-  buildTriagePrompt,
-  computePriority,
-  parseTriageResult,
   PRIORITIES,
   type AffectedScope,
   type Category,
@@ -54,7 +48,12 @@ export interface Ticket {
   finalReply: string | null
   closeReason: CloseReason | null
   reviewNote: string | null
+  // While pending, the last failed attempt's error; once failed, the final one.
   errorMessage: string | null
+  // How many times the worker has tried to triage it, and when it will try
+  // next (see triage-queue.ts).
+  triageAttempts: number
+  nextAttemptAt: Date
   createdAt: Date
   reviewedAt: Date | null
   // Name of the agent who approved or closed the ticket.
@@ -87,80 +86,26 @@ function toTicket(row: Record<string, any>): Ticket {
     closeReason: row.close_reason,
     reviewNote: row.review_note,
     errorMessage: row.error_message,
+    triageAttempts: row.triage_attempts,
+    nextAttemptAt: row.next_attempt_at,
     createdAt: row.created_at,
     reviewedAt: row.reviewed_at,
     reviewedBy: row.reviewed_by_name ?? null,
   }
 }
 
+// Stores a complaint and nothing else, so the customer gets an answer at once.
+// It starts as 'pending_triage', which puts it in the triage queue: the worker
+// (api/src/worker.ts) classifies it and drafts the reply a few seconds later.
 export async function submitTicket(
-  voyage: EmbeddingProvider,
-  generator: TextGenerator,
   subject: string,
   body: string,
 ): Promise<Ticket> {
-  // The complaint is stored before any call to an external service, so it is
-  // never lost if Voyage or Gemini fail.
-  const inserted = await pool.query(
-    'INSERT INTO tickets (subject, body) VALUES ($1, $2) RETURNING id',
+  const result = await pool.query(
+    'INSERT INTO tickets (subject, body) VALUES ($1, $2) RETURNING *',
     [subject, body],
   )
-  const id: string = inserted.rows[0].id
-
-  try {
-    const chunks = (await searchChunks(voyage, `${subject}\n${body}`)).filter(
-      (chunk) => chunk.distance <= MAX_DISTANCE,
-    )
-    const response = await generator.generate(
-      buildTriagePrompt(subject, body, chunks),
-    )
-    const triage = parseTriageResult(response)
-    const { priority, rule } = computePriority(triage.category, triage.facts)
-
-    const updated = await pool.query(
-      `UPDATE tickets
-       SET status = 'awaiting_review',
-           category = $2,
-           service_interrupted = $3,
-           affected_scope = $4,
-           health_or_safety_risk = $5,
-           suggested_priority = $6,
-           priority = $6,
-           priority_rule = $7,
-           triage_reason = $8,
-           draft_reply = $9,
-           sources = $10,
-           updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [
-        id,
-        triage.category,
-        triage.facts.serviceInterrupted,
-        triage.facts.affectedScope,
-        triage.facts.healthOrSafetyRisk,
-        priority,
-        rule,
-        triage.reason,
-        triage.reply,
-        JSON.stringify(chunks),
-      ],
-    )
-    return toTicket(updated.rows[0])
-  } catch (error) {
-    // Not rethrown on purpose: receiving the complaint succeeded, only the
-    // automatic triage did not. The ticket is kept with the reason, and an
-    // agent can find it with GET /tickets?status=triage_failed.
-    const message = error instanceof Error ? error.message : String(error)
-    const updated = await pool.query(
-      `UPDATE tickets
-       SET status = 'triage_failed', error_message = $2, updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [id, message],
-    )
-    return toTicket(updated.rows[0])
-  }
+  return toTicket(result.rows[0])
 }
 
 // Every read brings the names of the agents involved along with the ticket.
@@ -276,6 +221,26 @@ export async function changePriority(
   )
   if (result.rowCount) return getTicket(id)
   return explainReviewFailure(id)
+}
+
+// Puts a ticket whose triage failed back in the queue, with a fresh set of
+// attempts. For when the cause is fixed, for example Gemini is back up.
+export async function retryTriage(id: string): Promise<Ticket | null> {
+  const result = await pool.query(
+    `UPDATE tickets
+     SET status = 'pending_triage',
+         triage_attempts = 0,
+         next_attempt_at = now(),
+         error_message = NULL,
+         updated_at = now()
+     WHERE id = $1 AND status = 'triage_failed'`,
+    [id],
+  )
+  if (result.rowCount) return getTicket(id)
+  return explainStateFailure(
+    id,
+    'only tickets whose triage failed can be retried',
+  )
 }
 
 function explainReviewFailure(id: string): Promise<null> {

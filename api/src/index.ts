@@ -2,9 +2,8 @@ import Fastify from 'fastify'
 import { pool } from './db.js'
 import { addAuthentication, authRoutes } from './routes/auth.js'
 import { ticketRoutes } from './routes/tickets.js'
+import { createProviders } from './providers.js'
 import { answerQuestion } from './services/answering.js'
-import { createVoyageEmbeddingProvider } from './services/embeddings.js'
-import { createGeminiTextGenerator } from './services/generation.js'
 import { ingestDocument } from './services/ingestion.js'
 import { searchChunks } from './services/retrieval.js'
 
@@ -12,17 +11,7 @@ const fastify = Fastify({
   logger: true,
 })
 
-const voyageKey = process.env.VOYAGE_API_KEY
-if (!voyageKey) {
-  throw new Error('VOYAGE_API_KEY is not set')
-}
-const voyage = createVoyageEmbeddingProvider(voyageKey)
-
-const geminiKey = process.env.GEMINI_API_KEY
-if (!geminiKey) {
-  throw new Error('GEMINI_API_KEY is not set')
-}
-const generator = createGeminiTextGenerator(geminiKey)
+const { voyage, generator } = createProviders()
 
 // From here on every route requires a logged-in agent, except the ones marked
 // { public: true }.
@@ -97,7 +86,8 @@ fastify.post<{ Body: { question: string } }>(
 )
 
 fastify.register(authRoutes)
-fastify.register(ticketRoutes, { voyage, generator })
+// Complaints are triaged by the worker (worker.ts), a separate process.
+fastify.register(ticketRoutes)
 
 fastify.listen({ port: 3001, host: '0.0.0.0' }, (err, address) => {
   if (err) {

@@ -75,6 +75,7 @@ export const api = {
   closeTicket: (id: string, reason: string, note?: string) =>
     post<Ticket>(`/tickets/${id}/close`, { reason, note }),
   reopenTicket: (id: string) => post<Ticket>(`/tickets/${id}/reopen`),
+  retryTriage: (id: string) => post<Ticket>(`/tickets/${id}/retry-triage`),
   changePriority: (id: string, priority: string, note: string) =>
     post<Ticket>(`/tickets/${id}/priority`, { priority, note }),
   ask: (question: string) => post<Answer>('/ask', { question }),

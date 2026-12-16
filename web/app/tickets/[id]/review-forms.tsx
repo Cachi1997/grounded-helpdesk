@@ -135,12 +135,18 @@ export function PriorityForm({
 }
 
 // For a ticket closed by mistake: back to the review queue as it was.
-export function ReopenForm({
-  action: reopenAction,
+// A single button that runs an action with no fields, like "Reopen ticket" or
+// "Retry triage", and shows its error if it fails.
+export function ActionButton({
+  action: buttonAction,
+  label,
+  pendingLabel,
 }: {
   action: () => Promise<FormState>
+  label: string
+  pendingLabel: string
 }) {
-  const [state, action, pending] = useActionState(reopenAction, initial)
+  const [state, action, pending] = useActionState(buttonAction, initial)
 
   return (
     <form action={action} className="space-y-2">
@@ -149,7 +155,7 @@ export function ReopenForm({
         disabled={pending}
         className={`${buttonBase} bg-slate-900 text-white hover:bg-slate-800`}
       >
-        {pending ? 'Reopening…' : 'Reopen ticket'}
+        {pending ? pendingLabel : label}
       </button>
       <ErrorText message={state.error} />
     </form>

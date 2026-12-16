@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Suspense } from 'react'
+import { AutoRefresh } from '@/components/auto-refresh'
 import { LocalTime } from '@/components/local-time'
 import { PriorityBadge } from '@/components/priority-badge'
 import { Sources } from '@/components/sources'
@@ -9,6 +10,7 @@ import {
   changePriority,
   closeTicket,
   reopenTicket,
+  retryTriage,
 } from '@/app/actions'
 import { api, ApiError } from '@/lib/api'
 import { redirectIfLoggedOut } from '@/lib/auth'
@@ -19,7 +21,7 @@ import {
   STATUS_LABELS,
 } from '@/lib/labels'
 import type { Ticket } from '@/lib/types'
-import { PriorityForm, ReopenForm, ReviewForm } from './review-forms'
+import { ActionButton, PriorityForm, ReviewForm } from './review-forms'
 
 type Params = Promise<{ id: string }>
 
@@ -87,13 +89,43 @@ async function TicketDetail({ params }: { params: Params }) {
             <p className="whitespace-pre-wrap text-slate-800">{ticket.body}</p>
           </Section>
 
+          {ticket.status === 'pending_triage' && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900">
+              {/* Reloads the data every few seconds, so the draft shows up
+                  here as soon as the worker finishes. */}
+              <AutoRefresh seconds={3} />
+              <p className="font-medium">Triage in progress</p>
+              {ticket.errorMessage ? (
+                <p className="mt-1">
+                  Attempt {ticket.triageAttempts} failed ({ticket.errorMessage}
+                  ). Trying again at <LocalTime iso={ticket.nextAttemptAt} />.
+                </p>
+              ) : (
+                <p className="mt-1">
+                  The suggested reply and priority will appear here in a few
+                  seconds.
+                </p>
+              )}
+            </div>
+          )}
+
           {ticket.status === 'triage_failed' && (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
-              <p className="font-medium">Automatic triage failed</p>
-              <p className="mt-1">{ticket.errorMessage}</p>
-              <p className="mt-2 text-red-800">
-                The complaint was saved. It needs to be handled manually.
+            <div className="space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+              <div>
+                <p className="font-medium">
+                  Automatic triage failed after {ticket.triageAttempts} attempts
+                </p>
+                <p className="mt-1">{ticket.errorMessage}</p>
+              </div>
+              <p className="text-red-800">
+                The complaint was saved. Retry once the problem is fixed, or
+                handle it manually.
               </p>
+              <ActionButton
+                action={retryTriage.bind(null, ticket.id)}
+                label="Retry triage"
+                pendingLabel="Sending…"
+              />
             </div>
           )}
 
@@ -153,7 +185,11 @@ async function TicketDetail({ params }: { params: Params }) {
                 </details>
               )}
               <div className="mt-4">
-                <ReopenForm action={reopenTicket.bind(null, ticket.id)} />
+                <ActionButton
+                  action={reopenTicket.bind(null, ticket.id)}
+                  label="Reopen ticket"
+                  pendingLabel="Reopening…"
+                />
               </div>
             </Section>
           )}

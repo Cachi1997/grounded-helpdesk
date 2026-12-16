@@ -3,14 +3,14 @@ import { pool } from '../db.js'
 import { createAgent } from './auth.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
-import { ingestDocument } from './ingestion.js'
+import { processNextTicket } from './triage-queue.js'
 import {
   approveTicket,
   changePriority,
   closeTicket,
-  getTicket,
   listTickets,
   reopenTicket,
+  retryTriage,
   submitTicket,
   TicketStateError,
 } from './tickets.js'
@@ -53,23 +53,18 @@ function generatorReplying(text: string): TextGenerator {
   }
 }
 
-const unreachableGenerator: TextGenerator = {
-  model: 'fake-text-model',
-  async generate() {
-    throw new Error('Gemini API error 503')
-  },
-}
-
+// Submits a complaint and runs the worker's step once, so it ends up triaged
+// with the given priority.
 async function submitWithPriority(
   subject: string,
   priority: keyof typeof factsFor,
 ) {
-  return submitTicket(
+  await submitTicket(subject, 'Complaint body')
+  const ticket = await processNextTicket(
     fakeEmbeddings,
     generatorReplying(triageJson(factsFor[priority])),
-    subject,
-    'Complaint body',
   )
+  return ticket!
 }
 
 // The agent who reviews tickets in these tests.
@@ -87,67 +82,17 @@ afterAll(async () => {
 })
 
 describe('submitTicket', () => {
-  it('triages a complaint and leaves it awaiting review', async () => {
-    await ingestDocument(
-      fakeEmbeddings,
-      'Water regulation',
-      'Cuts must be announced 48 hours in advance.',
-    )
-
-    const ticket = await submitTicket(
-      fakeEmbeddings,
-      generatorReplying(triageJson()),
-      'No water',
-      'They cut my water without notice.',
-    )
+  it('stores the complaint as pending triage, without calling any model', async () => {
+    const ticket = await submitTicket('No water', 'They cut my water.')
 
     expect(ticket).toMatchObject({
       subject: 'No water',
-      body: 'They cut my water without notice.',
-      status: 'awaiting_review',
-      category: 'service_outage',
-      serviceInterrupted: true,
-      affectedScope: 'single_customer',
-      healthOrSafetyRisk: false,
-      suggestedPriority: 'high',
-      priorityRule: 'customer_outage',
-      priority: 'high',
-      priorityNote: null,
-      triageReason: 'No water at the customer address.',
-      draftReply: 'Cuts must be announced 48 hours in advance [1].',
-      errorMessage: null,
+      body: 'They cut my water.',
+      status: 'pending_triage',
+      category: null,
+      draftReply: null,
+      triageAttempts: 0,
     })
-    expect(ticket.sources.map((s) => s.content)).toEqual([
-      'Cuts must be announced 48 hours in advance.',
-    ])
-  })
-
-  it('keeps the complaint when the model returns an invalid triage', async () => {
-    const ticket = await submitTicket(
-      fakeEmbeddings,
-      generatorReplying(triageJson({ category: 'nonsense' })),
-      'No water',
-      'They cut my water without notice.',
-    )
-
-    expect(ticket.status).toBe('triage_failed')
-    expect(ticket.errorMessage).toContain('unknown category')
-    expect(ticket.category).toBeNull()
-
-    const stored = await getTicket(ticket.id)
-    expect(stored?.body).toBe('They cut my water without notice.')
-  })
-
-  it('keeps the complaint when the model cannot be reached', async () => {
-    const ticket = await submitTicket(
-      fakeEmbeddings,
-      unreachableGenerator,
-      'No water',
-      'They cut my water without notice.',
-    )
-
-    expect(ticket.status).toBe('triage_failed')
-    expect(ticket.errorMessage).toBe('Gemini API error 503')
   })
 })
 
@@ -170,14 +115,14 @@ describe('listTickets', () => {
 
   it('only lists tickets with the requested status', async () => {
     await submitWithPriority('Triaged', 'medium')
-    await submitTicket(fakeEmbeddings, unreachableGenerator, 'Failed', 'Body')
+    await submitTicket('Pending', 'Body')
 
     expect(
       (await listTickets('awaiting_review')).map((t) => t.subject),
     ).toEqual(['Triaged'])
-    expect((await listTickets('triage_failed')).map((t) => t.subject)).toEqual([
-      'Failed',
-    ])
+    expect((await listTickets('pending_triage')).map((t) => t.subject)).toEqual(
+      ['Pending'],
+    )
   })
 })
 
@@ -318,5 +263,29 @@ describe('changePriority', () => {
     await expect(
       changePriority(id, agentId, 'low', 'Too late.'),
     ).rejects.toThrow(TicketStateError)
+  })
+})
+
+describe('retryTriage', () => {
+  it('puts a failed ticket back in the queue with a fresh set of attempts', async () => {
+    const { id } = await submitTicket('No water', 'Body')
+    await pool.query(
+      "UPDATE tickets SET status = 'triage_failed', triage_attempts = 4, error_message = 'Gemini API error 503' WHERE id = $1",
+      [id],
+    )
+
+    const ticket = await retryTriage(id)
+
+    expect(ticket).toMatchObject({
+      status: 'pending_triage',
+      triageAttempts: 0,
+      errorMessage: null,
+    })
+  })
+
+  it('only retries tickets whose triage failed', async () => {
+    const { id } = await submitWithPriority('No water', 'high')
+
+    await expect(retryTriage(id)).rejects.toThrow(TicketStateError)
   })
 })

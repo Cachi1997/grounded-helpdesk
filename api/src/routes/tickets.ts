@@ -1,6 +1,4 @@
 import type { FastifyPluginAsync, FastifyReply } from 'fastify'
-import type { EmbeddingProvider } from '../services/embeddings.js'
-import type { TextGenerator } from '../services/generation.js'
 import {
   approveTicket,
   changePriority,
@@ -9,6 +7,7 @@ import {
   getTicket,
   listTickets,
   reopenTicket,
+  retryTriage,
   STATUSES,
   submitTicket,
   TicketStateError,
@@ -19,23 +18,15 @@ import {
 import { PRIORITIES, type Priority } from '../services/triage.js'
 import { currentAgent } from './auth.js'
 
-export interface TicketRoutesOptions {
-  voyage: EmbeddingProvider
-  generator: TextGenerator
-}
-
 const idParams = {
   type: 'object',
   required: ['id'],
   properties: { id: { type: 'string', format: 'uuid' } },
 } as const
 
-export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
-  fastify,
-  { voyage, generator },
-) => {
-  // Receives a complaint, triages it and drafts a reply. Always 201: even if
-  // the automatic triage fails, the complaint itself was received and stored.
+export const ticketRoutes: FastifyPluginAsync = async (fastify) => {
+  // Receives a complaint and answers at once. The triage happens afterwards,
+  // in the worker, so a slow or failing Gemini never makes the customer wait.
   //
   // The only public ticket route: customers send complaints without an
   // account. It answers with the id alone, because the triage and the draft
@@ -56,18 +47,7 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
       },
     },
     async (req, reply) => {
-      const ticket = await submitTicket(
-        voyage,
-        generator,
-        req.body.subject,
-        req.body.body,
-      )
-      if (ticket.status === 'triage_failed') {
-        req.log.warn(
-          { ticketId: ticket.id, error: ticket.errorMessage },
-          'ticket triage failed',
-        )
-      }
+      const ticket = await submitTicket(req.body.subject, req.body.body)
       return reply.code(201).send({ id: ticket.id })
     },
   )
@@ -178,6 +158,14 @@ export const ticketRoutes: FastifyPluginAsync<TicketRoutesOptions> = async (
           req.body.note,
         ),
       ),
+  )
+
+  // Sends a ticket whose triage failed back to the worker, with a fresh set of
+  // attempts.
+  fastify.post<{ Params: { id: string } }>(
+    '/tickets/:id/retry-triage',
+    { schema: { params: idParams } },
+    async (req, reply) => respond(reply, () => retryTriage(req.params.id)),
   )
 
   // Puts a ticket closed by mistake back in the review queue.

@@ -67,6 +67,31 @@ services:
       retries: 5
       start_period: 10s
 
+  # Triages complaints in the background. Same image as the API, different
+  # program: it reads pending tickets from the database instead of serving
+  # HTTP. More workers can run side by side (docker compose up --scale
+  # worker=3); they never take the same ticket.
+  worker:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: grounded-helpdesk-api
+    command: ['node', 'dist/worker.js']
+    restart: unless-stopped
+    # On docker stop the worker finishes the ticket in hand before exiting.
+    # Docker only waits 10 seconds by default, and a Gemini call may take up
+    # to 2 minutes (GEMINI_TIMEOUT_MS), so it gets a little longer than that.
+    stop_grace_period: 150s
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
   web:
     build:
       context: .

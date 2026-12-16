@@ -11,7 +11,7 @@ It grew out of work on a public-utility complaints system, where staff answer th
 - **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
-- **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
+- **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. The triage runs in a background worker, so the customer gets an answer at once and a failing model call is retried. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
 - **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a form to add documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
 - **Agents log in; customers do not.** Every API route requires an agent's session except submitting a complaint, and each approval, closure and priority change records which agent made it.
 
@@ -56,7 +56,7 @@ POST /tickets
 }
 ```
 
-The customer gets back only `201 { "id": "..." }`. The triage stays internal; a logged-in agent sees it with `GET /tickets/:id`:
+The customer gets back `201 { "id": "..." }` right away: the complaint is stored as `pending_triage` and nothing else happens in the request. A few seconds later the worker has triaged it, and a logged-in agent sees the result with `GET /tickets/:id`:
 
 ```json
 {
@@ -100,44 +100,49 @@ flowchart LR
         H --> R["Answer + sources"]
     end
 
-    subgraph triage ["Triage · every complaint"]
-        T["POST /tickets"] --> S["Store complaint"]
-        S --> TR["Retrieve related<br/>regulation chunks"]
+    subgraph triage ["Triage · every complaint, in the worker"]
+        T["POST /tickets"] --> S["Store as<br/>pending_triage"]
+        S --> W["Worker claims it<br/>SKIP LOCKED"]
+        W --> TR["Retrieve related<br/>regulation chunks"]
         TR --> TG["Gemini: category,<br/>facts, reason, draft"]
         TG --> V["Validate output"]
         V --> P["Priority rules<br/>in code"]
         P --> RQ["Review queue"]
         RQ --> AG["Agent approves,<br/>edits or closes"]
+        TG -. "error: retry in<br/>1, 5, 15 min" .-> W
     end
 
     D -.-> F
     D -.-> TR
 ```
 
-| Path                              | Responsibility                                                     |
-| --------------------------------- | ------------------------------------------------------------------ |
-| `api/src/index.ts`                | Starts the server; document and question routes.                   |
-| `api/src/routes/auth.ts`          | Login routes, and the hook that requires a session on every route. |
-| `api/src/routes/tickets.ts`       | Ticket routes, as a Fastify plugin that tests can mount alone.     |
-| `api/src/services/chunking.ts`    | Splits text into fixed-size, overlapping chunks.                   |
-| `api/src/services/embeddings.ts`  | `EmbeddingProvider` interface and the Voyage implementation.       |
-| `api/src/services/ingestion.ts`   | Chunk, embed and store a document in one transaction.              |
-| `api/src/services/retrieval.ts`   | Embed a question and rank stored chunks by distance.               |
-| `api/src/services/generation.ts`  | `TextGenerator` interface and the Gemini implementation.           |
-| `api/src/services/answering.ts`   | Retrieval + grounded prompt + generation.                          |
-| `api/src/services/triage.ts`      | Triage prompt, allowed categories and priorities, output parsing.  |
-| `api/src/services/tickets.ts`     | Submitting, listing, approving, closing and reopening tickets.     |
-| `api/src/services/auth.ts`        | Agents, login and sessions.                                        |
-| `api/src/services/passwords.ts`   | Password hashing with scrypt.                                      |
-| `api/src/scripts/create-agent.ts` | Command to add an agent.                                           |
-| `api/migrations/`                 | Database schema, managed with node-pg-migrate.                     |
-| `api/Dockerfile`                  | Production image of the API.                                       |
-| `web/app/`                        | Next.js pages: review queue, ticket review, ask, documents.        |
-| `web/app/actions.ts`              | Server Actions: the only place the web app calls the API from.     |
-| `web/lib/api.ts`                  | Typed client for the API; sends the agent's session token.         |
-| `web/proxy.ts`                    | Sends visitors without a session cookie to the login page.         |
-| `web/Dockerfile`                  | Production image of the web app.                                   |
-| `db/init/`                        | Runs once when the database volume is created.                     |
+| Path                               | Responsibility                                                     |
+| ---------------------------------- | ------------------------------------------------------------------ |
+| `api/src/index.ts`                 | Starts the server; document and question routes.                   |
+| `api/src/worker.ts`                | Starts the triage worker, a separate process.                      |
+| `api/src/providers.ts`             | Builds the Voyage and Gemini clients from the API keys.            |
+| `api/src/routes/auth.ts`           | Login routes, and the hook that requires a session on every route. |
+| `api/src/routes/tickets.ts`        | Ticket routes, as a Fastify plugin that tests can mount alone.     |
+| `api/src/services/chunking.ts`     | Splits text into fixed-size, overlapping chunks.                   |
+| `api/src/services/embeddings.ts`   | `EmbeddingProvider` interface and the Voyage implementation.       |
+| `api/src/services/ingestion.ts`    | Chunk, embed and store a document in one transaction.              |
+| `api/src/services/retrieval.ts`    | Embed a question and rank stored chunks by distance.               |
+| `api/src/services/generation.ts`   | `TextGenerator` interface and the Gemini implementation.           |
+| `api/src/services/answering.ts`    | Retrieval + grounded prompt + generation.                          |
+| `api/src/services/triage.ts`       | Triage prompt, allowed categories and priorities, output parsing.  |
+| `api/src/services/triage-queue.ts` | Claiming pending tickets, triaging them and scheduling retries.    |
+| `api/src/services/tickets.ts`      | Submitting, listing, approving, closing and reopening tickets.     |
+| `api/src/services/auth.ts`         | Agents, login and sessions.                                        |
+| `api/src/services/passwords.ts`    | Password hashing with scrypt.                                      |
+| `api/src/scripts/create-agent.ts`  | Command to add an agent.                                           |
+| `api/migrations/`                  | Database schema, managed with node-pg-migrate.                     |
+| `api/Dockerfile`                   | Production image of the API.                                       |
+| `web/app/`                         | Next.js pages: review queue, ticket review, ask, documents.        |
+| `web/app/actions.ts`               | Server Actions: the only place the web app calls the API from.     |
+| `web/lib/api.ts`                   | Typed client for the API; sends the agent's session token.         |
+| `web/proxy.ts`                     | Sends visitors without a session cookie to the login page.         |
+| `web/Dockerfile`                   | Production image of the web app.                                   |
+| `db/init/`                         | Runs once when the database volume is created.                     |
 
 ## Design decisions
 
@@ -149,7 +154,11 @@ flowchart LR
 - **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
 - **Ingestion is all-or-nothing.** Chunks and the `ready` status are written in a single transaction, and search only reads documents marked `ready`. A failed upload never leaks partial content into answers.
 - **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
-- **A complaint is stored before any AI call.** If Voyage or Gemini fail, the ticket is kept with status `triage_failed` and the error, and `POST /tickets` still returns 201: receiving the complaint succeeded, only the automation did not.
+- **A complaint is stored before any AI call, and triaged outside the request.** `POST /tickets` only inserts the row and answers. A separate worker process does the slow part, so a model that takes a minute or is down never makes the customer wait, and restarting the API never cuts a triage in half.
+- **The tickets table is the queue.** A `pending_triage` ticket is a job waiting to run, so there is no Redis or message broker to operate, and a job and its ticket can never get out of sync. The worker claims one with `UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1)`: each worker locks the row it picks and the others skip it instead of waiting, so several workers can share the queue without ever taking the same ticket (a test runs four claims at once to check it).
+- **A claimed ticket has a lease, not a lock held open.** Claiming sets `locked_until` five minutes ahead and commits at once, instead of keeping a transaction open while Gemini thinks. If the worker crashes, the lease runs out and another worker takes the ticket. Calls to Gemini and Voyage time out well before that (2 minutes and 30 seconds), so a slow call can never outlive its lease.
+- **Failures are retried with growing delays.** A failed attempt keeps the ticket in the queue with the error and pushes `next_attempt_at` 1, 5 and then 15 minutes ahead. The free tier's 503s and rate limits usually clear by then. After the fourth attempt the ticket becomes `triage_failed`, and an agent can send it back with "Retry triage" once the cause is fixed.
+- **It maps one to one onto Amazon SQS.** Sending a message replaces the insert, the lease is SQS's visibility timeout, `next_attempt_at` is a delayed redelivery, and `triage_failed` after four attempts is a dead-letter queue with `maxReceiveCount: 4`. Moving there means replacing `claimNextTicket` and the retry update, while the triage itself stays the same.
 - **Model output is validated, never trusted.** Gemini is asked for JSON, but the response is parsed defensively, and the category and priority must belong to fixed lists, which CHECK constraints also enforce in the database. Anything else marks the ticket as failed instead of putting bad data in the queue.
 - **The model reads facts; code decides the priority.** Gemini answers narrow questions (is the service interrupted? one customer or a whole area? is there a concrete risk to health or safety?), and a plain function turns those answers into a priority. The same facts always give the same priority, the policy is unit-tested case by case, and every ticket stores the facts and the name of the rule that was applied, so its place in the queue can be explained. Changing the policy means changing tested code, not rewording a prompt.
 - **Agents can override the priority, but must say why.** The override needs a note, and the suggested priority and its rule are kept next to the new one.
@@ -176,7 +185,7 @@ cp .env.example .env          # then fill in the API keys
 docker compose up -d --build  # web app on http://localhost:3000, API on :3001
 ```
 
-A one-off `migrate` container applies pending migrations first, and the API starts only if they succeed, so there is no separate setup step.
+A one-off `migrate` container applies pending migrations first, and the API and the `worker` start only if they succeed, so there is no separate setup step. The worker uses the same image as the API with a different command; `docker compose up -d --scale worker=3` runs three of them.
 
 There is no sign-up page: agents are staff, so they are added from the command line. The password is asked for in the terminal, without echoing it:
 
@@ -193,37 +202,39 @@ docker compose up -d db       # PostgreSQL 17 + pgvector on port 5433
 npm install
 npm run migrate:up -w api
 npm run dev -w api            # API on http://localhost:3001
-npm run dev -w web            # web app on http://localhost:3000, in a second terminal
+npm run dev:worker -w api     # triage worker, in a second terminal
+npm run dev -w web            # web app on http://localhost:3000, in a third terminal
 npm run agent:create -w api -- ana@example.com "Ana Pérez"   # once, to be able to log in
 ```
 
-Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the containers first (`docker compose stop web api`), since they use the same ports.
+Port 5433 avoids clashing with a PostgreSQL already installed on the default 5432. Stop the containers first (`docker compose stop web api worker`), since they use the same ports and the same queue.
 
 ### Endpoints
 
-| Method | Path                    | Body                      | Returns                                                                |
-| ------ | ----------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| GET    | `/health`               |                           | API status. Public                                                     |
-| GET    | `/health/db`            |                           | Database connectivity. Public                                          |
-| POST   | `/auth/login`           | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`; 401, or 429 when locked. Public   |
-| POST   | `/auth/logout`          |                           | `204`; the token stops working                                         |
-| GET    | `/auth/me`              |                           | The logged-in agent                                                    |
-| POST   | `/documents`            | `{ "title", "text" }`     | `201 { "id" }`                                                         |
-| POST   | `/search`               | `{ "question" }`          | Closest chunks, no LLM call                                            |
-| POST   | `/ask`                  | `{ "question" }`          | `{ "answer", "sources" }`                                              |
-| POST   | `/tickets`              | `{ "subject", "body" }`   | `201 { "id" }`. Public                                                 |
-| GET    | `/tickets?status=`      |                           | Tickets in a status, most urgent first. Default: under review          |
-| GET    | `/tickets/:id`          |                           | One ticket                                                             |
-| POST   | `/tickets/:id/priority` | `{ "priority", "note" }`  | Overrides the computed priority                                        |
-| POST   | `/tickets/:id/approve`  | optional `{ "reply" }`    | Approves the draft, or the edited reply if one is sent                 |
-| POST   | `/tickets/:id/close`    | `{ "reason", "note"? }`   | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
-| POST   | `/tickets/:id/reopen`   |                           | Puts a closed ticket back in the queue                                 |
+| Method | Path                        | Body                      | Returns                                                                |
+| ------ | --------------------------- | ------------------------- | ---------------------------------------------------------------------- |
+| GET    | `/health`                   |                           | API status. Public                                                     |
+| GET    | `/health/db`                |                           | Database connectivity. Public                                          |
+| POST   | `/auth/login`               | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`; 401, or 429 when locked. Public   |
+| POST   | `/auth/logout`              |                           | `204`; the token stops working                                         |
+| GET    | `/auth/me`                  |                           | The logged-in agent                                                    |
+| POST   | `/documents`                | `{ "title", "text" }`     | `201 { "id" }`                                                         |
+| POST   | `/search`                   | `{ "question" }`          | Closest chunks, no LLM call                                            |
+| POST   | `/ask`                      | `{ "question" }`          | `{ "answer", "sources" }`                                              |
+| POST   | `/tickets`                  | `{ "subject", "body" }`   | `201 { "id" }`. Public                                                 |
+| GET    | `/tickets?status=`          |                           | Tickets in a status, most urgent first. Default: under review          |
+| GET    | `/tickets/:id`              |                           | One ticket                                                             |
+| POST   | `/tickets/:id/priority`     | `{ "priority", "note" }`  | Overrides the computed priority                                        |
+| POST   | `/tickets/:id/approve`      | optional `{ "reply" }`    | Approves the draft, or the edited reply if one is sent                 |
+| POST   | `/tickets/:id/close`        | `{ "reason", "note"? }`   | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
+| POST   | `/tickets/:id/retry-triage` |                           | Sends a ticket whose triage failed back to the worker                  |
+| POST   | `/tickets/:id/reopen`       |                           | Puts a closed ticket back in the queue                                 |
 
 Every route not marked public needs an `Authorization: Bearer <token>` header with the token from `/auth/login`, and answers 401 without a valid one. Sessions last 8 hours.
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
 
-Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `closed`. A closed ticket can be reopened, back to `awaiting_review`; an approved one cannot, since its reply may already have reached the customer. If the automatic triage fails, the ticket goes to `triage_failed` instead.
+Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `closed`. A closed ticket can be reopened, back to `awaiting_review`; an approved one cannot, since its reply may already have reached the customer. A ticket stays in `pending_triage` while the worker retries; after the last failed attempt it goes to `triage_failed`, and "Retry triage" puts it back.
 
 ## Tests
 
@@ -233,6 +244,7 @@ npm test -w api
 ```
 
 - **Unit tests** for chunking, for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
+- **Queue tests** for the worker's step: retries after 1, 5 and 15 minutes and then giving up, skipping a ticket another worker holds until its lease expires, and four claims at the same moment never getting the same ticket.
 - **Integration tests** for ingestion, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
 - **Route tests** mount the routes on their own with the same login hook as the real app and send requests in memory with Fastify's `inject()`, checking validation, 401, 404 and 409 responses.
 
@@ -246,10 +258,9 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - Every agent can do everything; there are no roles such as supervisor or read-only.
 - Anyone who knows an agent's email can lock that account for 15 minutes by failing five logins on purpose. That is the usual trade-off of per-account limits; adding a per-IP limit would need the web app to forward the visitor's address, since every request reaches the API from the web app's server.
 - Agents cannot change their password or be disabled from the app; that is done in the database for now.
-- Triage runs inside the request, so `POST /tickets` takes a few seconds. A job queue would let it return immediately.
+- The worker checks for new tickets every 2 seconds. PostgreSQL's `LISTEN/NOTIFY` could wake it the moment a complaint arrives, if that delay ever matters.
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
-- Tickets that fail triage are handled manually; there is no retry endpoint yet.
 - The web app repeats the API's response types instead of sharing them from a common package, so both must be updated together.
 - The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
 - Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.

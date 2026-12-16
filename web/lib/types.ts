@@ -61,6 +61,8 @@ export interface Ticket {
   closeReason: CloseReason | null
   reviewNote: string | null
   errorMessage: string | null
+  triageAttempts: number
+  nextAttemptAt: string
   createdAt: string
   reviewedAt: string | null
   reviewedBy: string | null

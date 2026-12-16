@@ -2,6 +2,7 @@ import Fastify, { type InjectOptions } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { pool } from '../db.js'
 import { createAgent, login } from '../services/auth.js'
+import { processNextTicket } from '../services/triage-queue.js'
 import type { EmbeddingProvider } from '../services/embeddings.js'
 import type { TextGenerator } from '../services/generation.js'
 import { addAuthentication, authRoutes } from './auth.js'
@@ -28,13 +29,13 @@ const fakeGenerator: TextGenerator = {
   },
 }
 
-// The ticket routes with the same login check as the real app, and fakes for
-// Voyage and Gemini. inject() sends requests to it in memory, without opening
-// a port.
+// The ticket routes with the same login check as the real app. inject() sends
+// requests to it in memory, without opening a port. The fakes stand in for
+// Voyage and Gemini when a test runs the worker's step by hand.
 const app = Fastify()
 addAuthentication(app)
 app.register(authRoutes)
-app.register(ticketRoutes, { voyage: fakeEmbeddings, generator: fakeGenerator })
+app.register(ticketRoutes)
 
 // A logged-in agent's token, renewed before each test.
 let token: string
@@ -47,12 +48,15 @@ function send(options: InjectOptions) {
   })
 }
 
+// Submits a complaint and runs the worker's step once, so the ticket is
+// triaged and waiting for review.
 async function createTicket(): Promise<string> {
   const response = await send({
     method: 'POST',
     url: '/tickets',
     payload: { subject: 'Wrong bill', body: 'I was charged twice.' },
   })
+  await processNextTicket(fakeEmbeddings, fakeGenerator)
   return response.json().id
 }
 
@@ -84,6 +88,18 @@ describe('ticket routes', () => {
     // The draft and the triage stay internal until an agent approves a reply.
     expect(Object.keys(created.json())).toEqual(['id'])
 
+    // Not triaged yet: that is the worker's job.
+    const pending = await send({
+      method: 'GET',
+      url: `/tickets/${created.json().id}`,
+    })
+    expect(pending.json()).toMatchObject({
+      status: 'pending_triage',
+      category: null,
+    })
+
+    await processNextTicket(fakeEmbeddings, fakeGenerator)
+
     const queue = await send({ method: 'GET', url: '/tickets' })
     expect(queue.json().tickets).toMatchObject([
       {
@@ -93,6 +109,37 @@ describe('ticket routes', () => {
         priority: 'medium',
       },
     ])
+  })
+
+  it('sends a ticket whose triage failed back to the worker', async () => {
+    const id = await createTicket()
+    await pool.query(
+      "UPDATE tickets SET status = 'triage_failed', error_message = 'Gemini API error 503' WHERE id = $1",
+      [id],
+    )
+
+    const response = await send({
+      method: 'POST',
+      url: `/tickets/${id}/retry-triage`,
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({
+      status: 'pending_triage',
+      triageAttempts: 0,
+      errorMessage: null,
+    })
+  })
+
+  it('returns 409 when retrying the triage of a ticket that did not fail', async () => {
+    const id = await createTicket()
+
+    const response = await send({
+      method: 'POST',
+      url: `/tickets/${id}/retry-triage`,
+    })
+
+    expect(response.statusCode).toBe(409)
   })
 
   it.each([
