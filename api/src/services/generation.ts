@@ -20,7 +20,7 @@ interface GeminiInteractionResponse {
 
 // Gives up on a request after this long. Under high demand Gemini can take a
 // minute or more; past two minutes it is better to fail and let the queue retry
-// later. It must stay well under LOCK_MINUTES in triage-queue.ts, so a worker
+// later. It must stay well under LOCK_MINUTES in queue.ts, so a worker
 // never keeps working on a ticket after its lock has run out.
 export const GEMINI_TIMEOUT_MS = 120_000
 

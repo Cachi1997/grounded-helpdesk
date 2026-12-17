@@ -8,11 +8,11 @@ It grew out of work on a public-utility complaints system, where staff answer th
 
 ## What it does
 
-- **Ingests documents.** Text is split into overlapping chunks, each chunk is turned into a vector with Voyage AI, and everything is stored in PostgreSQL with pgvector.
+- **Ingests documents.** Regulations are uploaded as Word files (.docx) or pasted as text. Text is split into overlapping chunks and stored in PostgreSQL at once; the worker then turns each chunk into a vector with Voyage AI, in batches that respect Voyage's rate limit, and the document can be cited once every chunk has one.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
 - **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. The triage runs in a background worker, so the customer gets an answer at once and a failing model call is retried. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
-- **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a form to add documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
+- **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a page to upload documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
 - **Agents log in; customers do not.** Every API route requires an agent's session except submitting a complaint, and each approval, closure and priority change records which agent made it.
 
 ![Ticket review screen: the complaint, an editable AI-suggested reply with citations, the regulation fragments it used, and the facts and rule behind its priority](docs/review-screen.jpg)
@@ -86,9 +86,10 @@ Three flows share the same embedding model and database:
 
 ```mermaid
 flowchart LR
-    subgraph ingestion ["Ingestion · once per document"]
-        A["POST /documents"] --> B["Split into chunks"]
-        B --> C["Embed chunks<br/>Voyage · input_type=document"]
+    subgraph ingestion ["Ingestion · once per document, in the worker"]
+        A["POST /documents<br/>(.docx or text)"] --> B["Split into chunks,<br/>store as pending"]
+        B --> C["Worker embeds a batch<br/>Voyage · input_type=document"]
+        C -- "next batch when the<br/>rate limit allows" --> C
         C --> D[("PostgreSQL<br/>+ pgvector")]
     end
 
@@ -116,33 +117,38 @@ flowchart LR
     D -.-> TR
 ```
 
-| Path                               | Responsibility                                                     |
-| ---------------------------------- | ------------------------------------------------------------------ |
-| `api/src/index.ts`                 | Starts the server; document and question routes.                   |
-| `api/src/worker.ts`                | Starts the triage worker, a separate process.                      |
-| `api/src/providers.ts`             | Builds the Voyage and Gemini clients from the API keys.            |
-| `api/src/routes/auth.ts`           | Login routes, and the hook that requires a session on every route. |
-| `api/src/routes/tickets.ts`        | Ticket routes, as a Fastify plugin that tests can mount alone.     |
-| `api/src/services/chunking.ts`     | Splits text into fixed-size, overlapping chunks.                   |
-| `api/src/services/embeddings.ts`   | `EmbeddingProvider` interface and the Voyage implementation.       |
-| `api/src/services/ingestion.ts`    | Chunk, embed and store a document in one transaction.              |
-| `api/src/services/retrieval.ts`    | Embed a question and rank stored chunks by distance.               |
-| `api/src/services/generation.ts`   | `TextGenerator` interface and the Gemini implementation.           |
-| `api/src/services/answering.ts`    | Retrieval + grounded prompt + generation.                          |
-| `api/src/services/triage.ts`       | Triage prompt, allowed categories and priorities, output parsing.  |
-| `api/src/services/triage-queue.ts` | Claiming pending tickets, triaging them and scheduling retries.    |
-| `api/src/services/tickets.ts`      | Submitting, listing, approving, closing and reopening tickets.     |
-| `api/src/services/auth.ts`         | Agents, login and sessions.                                        |
-| `api/src/services/passwords.ts`    | Password hashing with scrypt.                                      |
-| `api/src/scripts/create-agent.ts`  | Command to add an agent.                                           |
-| `api/migrations/`                  | Database schema, managed with node-pg-migrate.                     |
-| `api/Dockerfile`                   | Production image of the API.                                       |
-| `web/app/`                         | Next.js pages: review queue, ticket review, ask, documents.        |
-| `web/app/actions.ts`               | Server Actions: the only place the web app calls the API from.     |
-| `web/lib/api.ts`                   | Typed client for the API; sends the agent's session token.         |
-| `web/proxy.ts`                     | Sends visitors without a session cookie to the login page.         |
-| `web/Dockerfile`                   | Production image of the web app.                                   |
-| `db/init/`                         | Runs once when the database volume is created.                     |
+| Path                                 | Responsibility                                                     |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| `api/src/index.ts`                   | Starts the server; question routes.                                |
+| `api/src/worker.ts`                  | Starts the worker, a separate process that triages and indexes.    |
+| `api/src/providers.ts`               | Builds the Voyage and Gemini clients from the API keys.            |
+| `api/src/routes/auth.ts`             | Login routes, and the hook that requires a session on every route. |
+| `api/src/routes/documents.ts`        | Adding documents: pasted text, or an uploaded Word file.           |
+| `api/src/routes/tickets.ts`          | Ticket routes, as a Fastify plugin that tests can mount alone.     |
+| `api/src/services/docx.ts`           | Extracts the text of a Word file, one table row per line.          |
+| `api/src/services/chunking.ts`       | Splits text into fixed-size, overlapping chunks.                   |
+| `api/src/services/embeddings.ts`     | `EmbeddingProvider` interface and the Voyage implementation.       |
+| `api/src/services/documents.ts`      | Storing a document as chunks, listing documents, retrying.         |
+| `api/src/services/indexing-queue.ts` | Indexing pending documents in batches at a pace Voyage allows.     |
+| `api/src/services/retrieval.ts`      | Embed a question and rank stored chunks by distance.               |
+| `api/src/services/generation.ts`     | `TextGenerator` interface and the Gemini implementation.           |
+| `api/src/services/answering.ts`      | Retrieval + grounded prompt + generation.                          |
+| `api/src/services/triage.ts`         | Triage prompt, allowed categories and priorities, output parsing.  |
+| `api/src/services/queue.ts`          | Retry delays and lease length shared by both queues.               |
+| `api/src/services/triage-queue.ts`   | Claiming pending tickets, triaging them and scheduling retries.    |
+| `api/src/services/tickets.ts`        | Submitting, listing, approving, closing and reopening tickets.     |
+| `api/src/services/auth.ts`           | Agents, login and sessions.                                        |
+| `api/src/services/passwords.ts`      | Password hashing with scrypt.                                      |
+| `api/src/scripts/create-agent.ts`    | Command to add an agent.                                           |
+| `api/test-fixtures/`                 | Word files the tests upload.                                       |
+| `api/migrations/`                    | Database schema, managed with node-pg-migrate.                     |
+| `api/Dockerfile`                     | Production image of the API.                                       |
+| `web/app/`                           | Next.js pages: review queue, ticket review, ask, documents.        |
+| `web/app/actions.ts`                 | Server Actions: the only place the web app calls the API from.     |
+| `web/lib/api.ts`                     | Typed client for the API; sends the agent's session token.         |
+| `web/proxy.ts`                       | Sends visitors without a session cookie to the login page.         |
+| `web/Dockerfile`                     | Production image of the web app.                                   |
+| `db/init/`                           | Runs once when the database volume is created.                     |
 
 ## Design decisions
 
@@ -152,7 +158,12 @@ flowchart LR
 - **Fixed-size chunks as a baseline.** 2,000 characters with a 200-character overlap, so text cut at a boundary is repeated at the start of the next chunk and short sentences stay intact. Splitting by article is planned, since regulations have that structure built in.
 - **The prompt is the guardrail.** The model is told to answer only from the supplied fragments, to cite them, and to say so when the answer is missing. If retrieval returns nothing, the model gets no fragments and is only asked to tell the user, in their language, that nothing was found.
 - **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
-- **Ingestion is all-or-nothing.** Chunks and the `ready` status are written in a single transaction, and search only reads documents marked `ready`. A failed upload never leaks partial content into answers.
+- **A document is indexed in the background, a batch at a time.** Voyage's free tier allows 10,000 tokens per minute, and an 80-page regulation is about 65,000. Sent in one request, it was rejected with a 429 (we tried). Now the upload only splits the text and stores the chunks without vectors, and answers at once. The worker sends the chunks to Voyage in batches that fit the pace, `VOYAGE_TOKENS_PER_MINUTE` (8,000 by default, leaving room for questions and triage, which also call Voyage), so that regulation takes about 8 minutes while the agent keeps working. With a paid Voyage account the same variable goes up and it takes seconds.
+- **One pace for every worker, kept in the database.** Before each batch, a worker reserves Voyage with a single conditional update of a `rate_limits` row: it pushes `available_at` forward by the time the batch takes at the configured pace, only if that time has already passed. Two workers cannot both reserve the same moment, so running more workers does not break the limit (a test starts four at once and only one batch goes out). A worker that finds Voyage busy schedules the document for when it is free, without counting it as a failure, and triages complaints meanwhile; complaints always go first.
+- **Progress survives failures, and half a document is never cited.** Chunks without a vector are the work left, so a failed batch is retried after 1, 5 and 15 minutes from where it stopped, not from the start. The last batch and the `ready` status are saved in one transaction, and search only reads documents marked `ready`. The full text is kept too, so a document can be indexed again without uploading it.
+- **Word files first, PDF later.** A .docx stores real paragraphs, headings and table cells in reading order, so its text comes out exactly as written. A PDF only stores where each letter is drawn on the page: paragraphs, columns and tables have to be guessed back, and page numbers and headers get mixed into the text. mammoth reads the .docx and leaves headers and footers out. Old binary .doc files are turned down with a message on how to convert them.
+- **Tables keep their rows.** mammoth's plain-text mode writes every table cell on a line of its own, which separates a deadline from the complaint type it belongs to. The upload asks for mammoth's HTML instead and writes each row as one line, `Facturación | 10 días hábiles`, so the row stays together in the chunk and in the citation.
+- **Upload limits on both sides.** Files over 5 MB are refused by the API, which reads the whole file into memory to convert it, and by the form before uploading, so a big file is turned down at once. The file must also really be a Word document: a renamed text file is rejected, not indexed.
 - **Each chunk records which model embedded it.** Vectors from different models are not comparable, so this column shows exactly what needs re-embedding after a model change.
 - **A complaint is stored before any AI call, and triaged outside the request.** `POST /tickets` only inserts the row and answers. A separate worker process does the slow part, so a model that takes a minute or is down never makes the customer wait, and restarting the API never cuts a triage in half.
 - **The tickets table is the queue.** A `pending_triage` ticket is a job waiting to run, so there is no Redis or message broker to operate, and a job and its ticket can never get out of sync. The worker claims one with `UPDATE ... WHERE id = (SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1)`: each worker locks the row it picks and the others skip it instead of waiting, so several workers can share the queue without ever taking the same ticket (a test runs four claims at once to check it).
@@ -178,7 +189,7 @@ flowchart LR
 
 ## Getting started
 
-Requirements: Docker and API keys for [Voyage AI](https://www.voyageai.com) and [Google AI Studio](https://aistudio.google.com). Both offer free tiers. Until a payment method is added, Voyage limits requests to 3 per minute.
+Requirements: Docker and API keys for [Voyage AI](https://www.voyageai.com) and [Google AI Studio](https://aistudio.google.com). Both offer free tiers. Until a payment method is added, Voyage limits requests to 3 and tokens to 10,000 per minute; documents are indexed slowly to fit, and `VOYAGE_TOKENS_PER_MINUTE` in `.env` raises the pace once that limit is lifted.
 
 ```bash
 cp .env.example .env          # then fill in the API keys
@@ -211,28 +222,33 @@ Port 5433 avoids clashing with a PostgreSQL already installed on the default 543
 
 ### Endpoints
 
-| Method | Path                        | Body                      | Returns                                                                |
-| ------ | --------------------------- | ------------------------- | ---------------------------------------------------------------------- |
-| GET    | `/health`                   |                           | API status. Public                                                     |
-| GET    | `/health/db`                |                           | Database connectivity. Public                                          |
-| POST   | `/auth/login`               | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`; 401, or 429 when locked. Public   |
-| POST   | `/auth/logout`              |                           | `204`; the token stops working                                         |
-| GET    | `/auth/me`                  |                           | The logged-in agent                                                    |
-| POST   | `/documents`                | `{ "title", "text" }`     | `201 { "id" }`                                                         |
-| POST   | `/search`                   | `{ "question" }`          | Closest chunks, no LLM call                                            |
-| POST   | `/ask`                      | `{ "question" }`          | `{ "answer", "sources" }`                                              |
-| POST   | `/tickets`                  | `{ "subject", "body" }`   | `201 { "id" }`. Public                                                 |
-| GET    | `/tickets?status=`          |                           | Tickets in a status, most urgent first. Default: under review          |
-| GET    | `/tickets/:id`              |                           | One ticket                                                             |
-| POST   | `/tickets/:id/priority`     | `{ "priority", "note" }`  | Overrides the computed priority                                        |
-| POST   | `/tickets/:id/approve`      | optional `{ "reply" }`    | Approves the draft, or the edited reply if one is sent                 |
-| POST   | `/tickets/:id/close`        | `{ "reason", "note"? }`   | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service` |
-| POST   | `/tickets/:id/retry-triage` |                           | Sends a ticket whose triage failed back to the worker                  |
-| POST   | `/tickets/:id/reopen`       |                           | Puts a closed ticket back in the queue                                 |
+| Method | Path                            | Body                      | Returns                                                                      |
+| ------ | ------------------------------- | ------------------------- | ---------------------------------------------------------------------------- |
+| GET    | `/health`                       |                           | API status. Public                                                           |
+| GET    | `/health/db`                    |                           | Database connectivity. Public                                                |
+| POST   | `/auth/login`                   | `{ "email", "password" }` | `{ "token", "agent", "expiresAt" }`; 401, or 429 when locked. Public         |
+| POST   | `/auth/logout`                  |                           | `204`; the token stops working                                               |
+| GET    | `/auth/me`                      |                           | The logged-in agent                                                          |
+| POST   | `/documents`                    | `{ "title", "text" }`     | `201 { "id" }`                                                               |
+| POST   | `/documents/upload`             | form: `title`?, `file`    | `201 { "id", "title" }`. A .docx up to 5 MB; title defaults to the file name |
+| GET    | `/documents`                    |                           | Documents with their status and indexing progress, newest first              |
+| POST   | `/documents/:id/retry-indexing` |                           | Sends a document whose indexing failed back to the worker                    |
+| POST   | `/search`                       | `{ "question" }`          | Closest chunks, no LLM call                                                  |
+| POST   | `/ask`                          | `{ "question" }`          | `{ "answer", "sources" }`                                                    |
+| POST   | `/tickets`                      | `{ "subject", "body" }`   | `201 { "id" }`. Public                                                       |
+| GET    | `/tickets?status=`              |                           | Tickets in a status, most urgent first. Default: under review                |
+| GET    | `/tickets/:id`                  |                           | One ticket                                                                   |
+| POST   | `/tickets/:id/priority`         | `{ "priority", "note" }`  | Overrides the computed priority                                              |
+| POST   | `/tickets/:id/approve`          | optional `{ "reply" }`    | Approves the draft, or the edited reply if one is sent                       |
+| POST   | `/tickets/:id/close`            | `{ "reason", "note"? }`   | Closes without a reply. Reason: `duplicate`, `spam`, `not_our_service`       |
+| POST   | `/tickets/:id/retry-triage`     |                           | Sends a ticket whose triage failed back to the worker                        |
+| POST   | `/tickets/:id/reopen`           |                           | Puts a closed ticket back in the queue                                       |
 
 Every route not marked public needs an `Authorization: Bearer <token>` header with the token from `/auth/login`, and answers 401 without a valid one. Sessions last 8 hours.
 
 `/search` is useful for debugging: it returns the closest chunks with their distances, before the relevance threshold that `/ask` applies.
+
+Adding a document answers `201` once it is stored; the worker indexes it afterwards. Document statuses: `pending` while it is being indexed, then `ready`, or `failed` after four failed batches in a row.
 
 Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `closed`. A closed ticket can be reopened, back to `awaiting_review`; an approved one cannot, since its reply may already have reached the customer. A ticket stays in `pending_triage` while the worker retries; after the last failed attempt it goes to `triage_failed`, and "Retry triage" puts it back.
 
@@ -243,10 +259,10 @@ npm run migrate:test -w api   # creates the tables in the test database
 npm test -w api
 ```
 
-- **Unit tests** for chunking, for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
-- **Queue tests** for the worker's step: retries after 1, 5 and 15 minutes and then giving up, skipping a ticket another worker holds until its lease expires, and four claims at the same moment never getting the same ticket.
-- **Integration tests** for ingestion, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
-- **Route tests** mount the routes on their own with the same login hook as the real app and send requests in memory with Fastify's `inject()`, checking validation, 401, 404 and 409 responses.
+- **Unit tests** for chunking, for reading Word files (reading order, table rows, headers and footers left out, empty and fake files rejected), for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
+- **Queue tests** for the worker's steps: retries after 1, 5 and 15 minutes and then giving up, skipping a ticket another worker holds until its lease expires, and four claims at the same moment never getting the same ticket. For documents: batches sized to the pace, Voyage reserved for exactly as long as a batch takes, four workers at once sending a single batch, a failed batch resuming where it stopped, and a document staying out of search until its last chunk is indexed.
+- **Integration tests** for storing documents, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
+- **Route tests** mount the routes on their own with the same login hook as the real app and send requests in memory with Fastify's `inject()`, checking validation, 401, 404 and 409 responses. Uploads are sent as real multipart forms, including files that are too large, `.doc` and renamed files.
 
 The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your data. Docker must be running.
 
@@ -254,16 +270,17 @@ The test database (`copilot_test`) is separate from the development one, so runn
 
 ## Known limitations
 
-- Accepts plain text only. There is no PDF or DOCX upload yet.
+- Uploads accept Word files (.docx) only. PDF upload, and OCR for scanned documents, are not supported yet.
 - Every agent can do everything; there are no roles such as supervisor or read-only.
 - Anyone who knows an agent's email can lock that account for 15 minutes by failing five logins on purpose. That is the usual trade-off of per-account limits; adding a per-IP limit would need the web app to forward the visitor's address, since every request reaches the API from the web app's server.
 - Agents cannot change their password or be disabled from the app; that is done in the database for now.
-- The worker checks for new tickets every 2 seconds. PostgreSQL's `LISTEN/NOTIFY` could wake it the moment a complaint arrives, if that delay ever matters.
+- The worker checks for new tickets and documents every 2 seconds. PostgreSQL's `LISTEN/NOTIFY` could wake it the moment a complaint arrives, if that delay ever matters.
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
 - The web app repeats the API's response types instead of sharing them from a common package, so both must be updated together.
 - The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
-- Only chunks are stored, not the original document, so trying a new chunking strategy requires uploading again.
+- The text of each document is kept, but re-indexing it with another chunk size has no button or endpoint yet.
+- Questions and complaint triage also call Voyage but do not reserve the shared budget; they rely on the room `VOYAGE_TOKENS_PER_MINUTE` leaves below the real limit. A burst of questions during indexing can still go over it: the question then fails and has to be asked again, and an indexing batch that gets a 429 is retried.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 
 ## Tech stack

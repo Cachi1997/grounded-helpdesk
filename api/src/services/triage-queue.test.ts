@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { pool } from '../db.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
-import { ingestDocument } from './ingestion.js'
+import { addIndexedDocument } from '../test-helpers.js'
 import { getTicket, submitTicket } from './tickets.js'
 import {
   claimNextTicket,
@@ -67,7 +67,7 @@ afterAll(async () => {
 
 describe('processNextTicket', () => {
   it('triages the next pending ticket and leaves it awaiting review', async () => {
-    await ingestDocument(
+    await addIndexedDocument(
       fakeEmbeddings,
       'Water regulation',
       'Cuts must be announced 48 hours in advance.',

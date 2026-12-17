@@ -3,7 +3,7 @@ import { pool } from '../db.js'
 import { answerQuestion } from './answering.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
-import { ingestDocument } from './ingestion.js'
+import { addIndexedDocument } from '../test-helpers.js'
 
 const fakeEmbeddings: EmbeddingProvider = {
   model: 'fake-embedding-model',
@@ -45,7 +45,7 @@ afterAll(async () => {
 
 describe('answerQuestion', () => {
   it('sends the retrieved fragments and the question to the model', async () => {
-    await ingestDocument(
+    await addIndexedDocument(
       fakeEmbeddings,
       'Water regulation',
       'Supply cuts must be announced 48 hours in advance.',
@@ -85,8 +85,12 @@ describe('answerQuestion', () => {
   })
 
   it('leaves out fragments farther than the relevance threshold', async () => {
-    await ingestDocument(fakeEmbeddings, 'Close', 'Fragment about water cuts.')
-    await ingestDocument(
+    await addIndexedDocument(
+      fakeEmbeddings,
+      'Close',
+      'Fragment about water cuts.',
+    )
+    await addIndexedDocument(
       unrelatedEmbeddings,
       'Far',
       'Fragment about something else.',
@@ -106,7 +110,7 @@ describe('answerQuestion', () => {
   })
 
   it('treats a question with only distant fragments as not found', async () => {
-    await ingestDocument(
+    await addIndexedDocument(
       unrelatedEmbeddings,
       'Far',
       'Fragment about something else.',

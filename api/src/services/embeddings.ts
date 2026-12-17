@@ -38,7 +38,16 @@ export function createVoyageEmbeddingProvider(
       })
 
       if (!response.ok) {
-        const detail = await response.text()
+        // Errors come as { "detail": "..." }. The detail alone is what an
+        // agent sees on the documents page; the raw JSON is kept only if the
+        // body is something else.
+        const body = await response.text()
+        let detail = body
+        try {
+          detail = JSON.parse(body).detail ?? body
+        } catch {
+          // Not JSON: keep the text as it came.
+        }
         throw new Error(`Voyage API error ${response.status}: ${detail}`)
       }
 

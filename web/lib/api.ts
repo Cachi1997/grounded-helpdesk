@@ -6,7 +6,14 @@
 // cookie. Without a valid one the API answers 401.
 
 import { getSessionToken } from './session'
-import type { Agent, Answer, Session, Ticket, TicketStatus } from './types'
+import type {
+  Agent,
+  Answer,
+  Document,
+  Session,
+  Ticket,
+  TicketStatus,
+} from './types'
 
 const API_URL = process.env.API_URL ?? 'http://localhost:3001'
 
@@ -21,7 +28,10 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {}
-  if (init?.body) headers['Content-Type'] = 'application/json'
+  // JSON bodies are sent as strings. A FormData body (a file upload) sets its
+  // own Content-Type, with the boundary that separates its parts.
+  if (typeof init?.body === 'string')
+    headers['Content-Type'] = 'application/json'
   const token = await getSessionToken()
   if (token) headers.Authorization = `Bearer ${token}`
 
@@ -79,6 +89,20 @@ export const api = {
   changePriority: (id: string, priority: string, note: string) =>
     post<Ticket>(`/tickets/${id}/priority`, { priority, note }),
   ask: (question: string) => post<Answer>('/ask', { question }),
+  listDocuments: () =>
+    request<{ documents: Document[] }>('/documents').then((r) => r.documents),
+  retryIndexing: (id: string) =>
+    post<Document>(`/documents/${id}/retry-indexing`),
   addDocument: (title: string, text: string) =>
     post<{ id: string }>('/documents', { title, text }),
+  uploadDocument: (title: string, file: File) => {
+    const form = new FormData()
+    // The title goes first: the API reads the parts in order, the file last.
+    form.append('title', title)
+    form.append('file', file)
+    return request<{ id: string; title: string }>('/documents/upload', {
+      method: 'POST',
+      body: form,
+    })
+  },
 }

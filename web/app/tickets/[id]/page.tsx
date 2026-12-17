@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Suspense } from 'react'
 import { AutoRefresh } from '@/components/auto-refresh'
+import { ActionButton } from '@/components/action-button'
 import { LocalTime } from '@/components/local-time'
 import { PriorityBadge } from '@/components/priority-badge'
 import { Sources } from '@/components/sources'
@@ -21,7 +22,7 @@ import {
   STATUS_LABELS,
 } from '@/lib/labels'
 import type { Ticket } from '@/lib/types'
-import { ActionButton, PriorityForm, ReviewForm } from './review-forms'
+import { PriorityForm, ReviewForm } from './review-forms'
 
 type Params = Promise<{ id: string }>
 

@@ -84,3 +84,19 @@ export interface Answer {
   answer: string
   sources: Source[]
 }
+
+export type DocumentStatus = 'pending' | 'ready' | 'failed'
+
+// A document and how far the worker got indexing it.
+export interface Document {
+  id: string
+  title: string
+  mimeType: string
+  status: DocumentStatus
+  errorMessage: string | null
+  chunkCount: number
+  indexedChunks: number
+  indexAttempts: number
+  nextAttemptAt: string
+  createdAt: string
+}

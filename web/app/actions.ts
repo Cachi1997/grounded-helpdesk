@@ -21,11 +21,11 @@ function text(formData: FormData, name: string): string {
 // Called from catch blocks. A 401 sends the agent to the login page (redirect()
 // throws, so it must not run inside the try); anything else becomes a message
 // for the form.
-function errorMessage(err: unknown): string {
+function errorMessage(err: unknown, what = 'ticket'): string {
   redirectIfLoggedOut(err)
   if (err instanceof ApiError) {
     if (err.status === 409) {
-      return 'This ticket changed in the meantime. Reload to see its current state.'
+      return `This ${what} changed in the meantime. Reload to see its current state.`
     }
     return err.message
   }
@@ -216,19 +216,50 @@ export type DocumentState = {
   title: string
 }
 
+// Either a Word file or pasted text. With a file the title is optional: the
+// API names the document after the file.
 export async function addDocument(
   _prev: DocumentState,
   formData: FormData,
 ): Promise<DocumentState> {
   const title = text(formData, 'title')
   const body = text(formData, 'text')
-  if (!title || !body) {
-    return { error: 'Title and text are required.', id: null, title }
+  const file = formData.get('file')
+  // With no file chosen, browsers still send the field, as an empty file.
+  const hasFile = file instanceof File && file.size > 0
+
+  if (hasFile && body) {
+    return {
+      error: 'Choose a file or paste text, not both.',
+      id: null,
+      title,
+    }
   }
+  if (!hasFile && !body) {
+    return { error: 'Choose a Word file or paste the text.', id: null, title }
+  }
+  if (!hasFile && !title) {
+    return { error: 'Give the pasted text a title.', id: null, title }
+  }
+
   try {
-    const { id } = await api.addDocument(title, body)
-    return { error: null, id, title }
+    const added = hasFile
+      ? await api.uploadDocument(title, file)
+      : { ...(await api.addDocument(title, body)), title }
+    // The list below the form shows the new document at once.
+    revalidatePath('/documents')
+    return { error: null, id: added.id, title: added.title }
   } catch (err) {
-    return { error: errorMessage(err), id: null, title }
+    return { error: errorMessage(err, 'document'), id: null, title }
   }
+}
+
+export async function retryIndexing(id: string): Promise<FormState> {
+  try {
+    await api.retryIndexing(id)
+  } catch (err) {
+    return { error: errorMessage(err, 'document') }
+  }
+  revalidatePath('/documents')
+  return { error: null }
 }

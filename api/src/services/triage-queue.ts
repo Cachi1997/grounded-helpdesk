@@ -10,6 +10,7 @@ import { MAX_DISTANCE } from './answering.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
 import { searchChunks } from './retrieval.js'
+import { LOCK_MINUTES, MAX_ATTEMPTS, RETRY_DELAYS_MINUTES } from './queue.js'
 import { getTicket, type Ticket } from './tickets.js'
 import {
   buildTriagePrompt,
@@ -17,17 +18,7 @@ import {
   parseTriageResult,
 } from './triage.js'
 
-// How long to wait before each retry. Gemini's free tier fails now and then
-// with a 503 or a rate limit that clears in a minute or two, so the first
-// retry is soon and the later ones further apart. After the last one the
-// ticket is 'triage_failed' and an agent sees it.
-export const RETRY_DELAYS_MINUTES = [1, 5, 15]
-export const MAX_TRIAGE_ATTEMPTS = RETRY_DELAYS_MINUTES.length + 1
-
-// How long a worker may hold a ticket. A triage takes about 10 seconds, so 5
-// minutes only runs out if the worker crashed or hung; then another worker
-// can take the ticket.
-export const LOCK_MINUTES = 5
+export const MAX_TRIAGE_ATTEMPTS = MAX_ATTEMPTS
 
 // Takes the pending ticket that has waited longest, or returns null if none
 // is due.

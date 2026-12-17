@@ -78,7 +78,7 @@ services:
     image: grounded-helpdesk-api
     command: ['node', 'dist/worker.js']
     restart: unless-stopped
-    # On docker stop the worker finishes the ticket in hand before exiting.
+    # On docker stop the worker finishes the job in hand before exiting.
     # Docker only waits 10 seconds by default, and a Gemini call may take up
     # to 2 minutes (GEMINI_TIMEOUT_MS), so it gets a little longer than that.
     stop_grace_period: 150s
@@ -86,6 +86,8 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       VOYAGE_API_KEY: ${VOYAGE_API_KEY}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
+      # Indexing pace. Empty means the default, 8000 (Voyage's free tier).
+      VOYAGE_TOKENS_PER_MINUTE: ${VOYAGE_TOKENS_PER_MINUTE:-}
     depends_on:
       db:
         condition: service_healthy

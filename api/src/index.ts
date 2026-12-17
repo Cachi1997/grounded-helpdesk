@@ -1,10 +1,10 @@
 import Fastify from 'fastify'
 import { pool } from './db.js'
 import { addAuthentication, authRoutes } from './routes/auth.js'
+import { documentRoutes } from './routes/documents.js'
 import { ticketRoutes } from './routes/tickets.js'
 import { createProviders } from './providers.js'
 import { answerQuestion } from './services/answering.js'
-import { ingestDocument } from './services/ingestion.js'
 import { searchChunks } from './services/retrieval.js'
 
 const fastify = Fastify({
@@ -24,27 +24,6 @@ fastify.get('/health/db', { config: { public: true } }, async () => {
   await pool.query('SELECT 1')
   return { db: 'ok' }
 })
-
-fastify.post<{ Body: { title: string; text: string } }>(
-  '/documents',
-  {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['title', 'text'],
-        properties: {
-          title: { type: 'string', minLength: 1 },
-          text: { type: 'string', minLength: 1 },
-        },
-      },
-    },
-  },
-  async (req, reply) => {
-    const { title, text } = req.body
-    const documentId = await ingestDocument(voyage, title, text)
-    return reply.code(201).send({ id: documentId })
-  },
-)
 
 fastify.post<{ Body: { question: string } }>(
   '/search',
@@ -86,6 +65,8 @@ fastify.post<{ Body: { question: string } }>(
 )
 
 fastify.register(authRoutes)
+// Documents are indexed by the worker too.
+fastify.register(documentRoutes)
 // Complaints are triaged by the worker (worker.ts), a separate process.
 fastify.register(ticketRoutes)
 
