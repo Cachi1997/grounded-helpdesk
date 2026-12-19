@@ -1,0 +1,284 @@
+[
+  {
+    "id": 1,
+    "question": "¿Cuántas horas por día tiene que haber agua en la canilla?",
+    "evidence": "durante las veinticuatro (24) horas del día",
+    "source": "Art. 15"
+  },
+  {
+    "id": 2,
+    "question": "Hace un día entero que no tengo agua. ¿La empresa tiene que mandarme agua de alguna otra forma?",
+    "evidence": "fuera mayor que dieciocho (18) horas, la Concesionaria deberá proveer un servicio de abastecimiento de emergencia",
+    "source": "Art. 15"
+  },
+  {
+    "id": 3,
+    "question": "¿En qué punto se mide la presión del agua que llega a una casa?",
+    "evidence": "se medirá antes de la llave de paso previo al ingreso a los domicilios",
+    "source": "Art. 13"
+  },
+  {
+    "id": 4,
+    "question": "Se desbordó la cloaca y se me inundó el patio. ¿Quién se hace cargo de los daños?",
+    "evidence": "deberá responder por los daños derivados de todos los desbordes de desagües cloacales",
+    "source": "Art. 16"
+  },
+  {
+    "id": 5,
+    "question": "¿Me tienen que avisar antes de cortar el agua por un trabajo programado?",
+    "evidence": "Ser informados con antelación suficiente de los cortes de servicios programados",
+    "source": "Art. 60 e)"
+  },
+  {
+    "id": 6,
+    "question": "Reclamé a la empresa por el mal servicio y no me solucionaron nada. ¿A quién puedo recurrir?",
+    "evidence": "Recurrir ante el Ente Regulador, cuando el nivel del servicio sea inferior al establecido",
+    "source": "Art. 60 c)"
+  },
+  {
+    "id": 7,
+    "question": "Nunca me llegó la factura. ¿Igual tengo que pagarla a tiempo?",
+    "evidence": "En caso de no ser recibidas las facturas, subsiste la obligación de pagar en la fecha de su vencimiento",
+    "source": "Art. 60 h)"
+  },
+  {
+    "id": 8,
+    "question": "¿Puedo pasarle agua de mi casa al vecino con una manguera?",
+    "evidence": "No podrán ceder agua a terceros, bajo ningún concepto",
+    "source": "Art. 61 e)"
+  },
+  {
+    "id": 9,
+    "question": "Vi un caño roto perdiendo agua en la vereda. ¿Tengo alguna obligación de avisar?",
+    "evidence": "Poner en conocimiento de la Concesionaria cualquier avería o perturbación",
+    "source": "Art. 61 g)"
+  },
+  {
+    "id": 10,
+    "question": "¿Puedo sacar el precinto del medidor de agua?",
+    "evidence": "Mantener intactos los precintos que garanticen la no manipulación del medidor",
+    "source": "Art. 61 f)"
+  },
+  {
+    "id": 11,
+    "question": "¿El ente regulador tiene una oficina donde atienda reclamos de la gente?",
+    "evidence": "El Ente Regulador deberá contar también con una oficina de reclamos en su sede",
+    "source": "Art. 62"
+  },
+  {
+    "id": 12,
+    "question": "Alquilo un departamento. ¿Me corresponde a mí pagar el agua o al dueño?",
+    "evidence": "El poseedor o tenedor, durante el período de la posesión o tenencia",
+    "source": "Art. 65 b)"
+  },
+  {
+    "id": 13,
+    "question": "Si me dan la tarifa social, ¿por cuánto tiempo la tengo?",
+    "evidence": "durante 12 meses continuos",
+    "source": "Art. 76"
+  },
+  {
+    "id": 14,
+    "question": "¿Los cuarteles de bomberos tienen algún beneficio con el servicio de agua?",
+    "evidence": "así como el servicio a los cuarteles de bomberos",
+    "source": "Art. 77"
+  },
+  {
+    "id": 15,
+    "question": "¿La factura tiene que aclarar si el consumo fue leído del medidor o estimado?",
+    "evidence": "También se aclarará si el indicado es una cantidad medida o estimada",
+    "source": "Art. 78"
+  },
+  {
+    "id": 16,
+    "question": "¿La factura tiene que mostrar cuándo es el próximo vencimiento?",
+    "evidence": "Fecha de próximo vencimiento",
+    "source": "Art. 78"
+  },
+  {
+    "id": 17,
+    "question": "Pagué tarde la factura de mi casa, más de un mes después del vencimiento. ¿Qué recargo me cobran?",
+    "evidence": "un recargo punitorio del cinco por ciento (5%) sobre el monto original facturado, que se adicionará al recargo resarcitorio del punto anterior",
+    "source": "Art. 79 a) / Anexo E Art. 36"
+  },
+  {
+    "id": 18,
+    "question": "Por atrasarme con el pago, ¿me pueden cobrar aparte los honorarios del abogado de la empresa?",
+    "evidence": "otros montos adicionales en concepto de honorarios",
+    "source": "Art. 79 / Anexo E Art. 36"
+  },
+  {
+    "id": 19,
+    "question": "Tengo una deuda grande con la empresa de agua. ¿Pueden darme un plan de pagos o una quita?",
+    "evidence": "otorgar planes de pago de la deuda",
+    "source": "Art. 80"
+  },
+  {
+    "id": 20,
+    "question": "¿Me pueden cortar del todo el agua de mi casa por no pagar?",
+    "evidence": "La restricción procederá solamente en caso de mora de los Usuarios Residenciales",
+    "source": "Art. 81"
+  },
+  {
+    "id": 21,
+    "question": "¿Con cuántos días de anticipación me tienen que intimar antes de restringirme el agua por deuda?",
+    "evidence": "intimación de pago fehaciente con 15 días de anticipación",
+    "source": "Art. 81"
+  },
+  {
+    "id": 22,
+    "question": "Ya pagué la deuda. ¿En cuánto tiempo me tienen que devolver el servicio normal?",
+    "evidence": "en un plazo que no podrá exceder de 48 horas",
+    "source": "Art. 81"
+  },
+  {
+    "id": 23,
+    "question": "Me restringieron el agua por error, porque yo estaba al día. ¿Me tienen que compensar?",
+    "evidence": "resarcir al usuario con una suma equivalente al 3% del monto total facturado",
+    "source": "Art. 81"
+  },
+  {
+    "id": 24,
+    "question": "¿Le pueden cortar el agua a un hospital que tiene deuda?",
+    "evidence": "no ejercerá directamente esta facultad respecto de hospitales, sanatorios y cárceles",
+    "source": "Art. 81"
+  },
+  {
+    "id": 25,
+    "question": "Firmé un acuerdo para pagar mi deuda en cuotas. ¿Me pueden restringir el servicio igual?",
+    "evidence": "en caso de existir un acuerdo vigente con el usuario sobre el pago del monto adeudado",
+    "source": "Art. 81"
+  },
+  {
+    "id": 26,
+    "question": "¿Cuántos días de atraso en el pago tiene que haber para que limiten el servicio en una vivienda?",
+    "evidence": "supere los sesenta (60) días para usuarios Residenciales",
+    "source": "Anexo E Art. 30"
+  },
+  {
+    "id": 27,
+    "question": "Mi casa está deshabitada. ¿Puedo pedir que me desconecten el servicio?",
+    "evidence": "Cuando el inmueble estuviere deshabitado, la desconexión o no conexión podrá ser ejercida por la Concesionaria o solicitada por el Usuario",
+    "source": "Art. 65"
+  },
+  {
+    "id": 28,
+    "question": "Llegó la red de agua a mi barrio. ¿Puedo seguir usando mi pozo?",
+    "evidence": "En caso que el Usuario quisiera mantener la otra fuente deberá solicitarlo a la Concesionaria",
+    "source": "Art. 10"
+  },
+  {
+    "id": 29,
+    "question": "Ya tenemos cloaca en la cuadra. ¿Qué tengo que hacer con el pozo ciego?",
+    "evidence": "todo desagüe cloacal alternativo deberá ser cegado por el usuario",
+    "source": "Art. 10"
+  },
+  {
+    "id": 30,
+    "question": "Reclamé una factura que me parece mal. Mientras lo revisan, ¿me la pueden exigir?",
+    "evidence": "no podrá ser requerido de pago por la factura reclamada",
+    "source": "Anexo D 2.1 f)"
+  },
+  {
+    "id": 31,
+    "question": "Me cobraron de más por un error de facturación. ¿Cómo me devuelven lo que pagué de más?",
+    "evidence": "deberá compensar el pago de la primera factura inmediata posterior",
+    "source": "Anexo D 2.1 f)"
+  },
+  {
+    "id": 32,
+    "question": "El agua sale con olor raro. Si lo denuncio, ¿en cuánto tiempo tienen que venir a inspeccionar?",
+    "evidence": "realizar inspecciones dentro de las veinticuatro (24) horas de recibida una denuncia sobre calidad de agua",
+    "source": "Anexo D 2.1 f)"
+  },
+  {
+    "id": 33,
+    "question": "Me llegó una factura altísima por una pérdida en la cañería de adentro de mi casa. ¿Me la pueden ajustar?",
+    "evidence": "considerando el consumo de dicho período como el consumo del período inmediato anterior, siempre y cuando el Usuario efectuare la reparación",
+    "source": "Anexo D 2.3"
+  },
+  {
+    "id": 34,
+    "question": "Tocó el timbre alguien que dice ser de la empresa de agua para revisar las cañerías. ¿Cómo sé que es verdad?",
+    "evidence": "Obligación de los agentes de presentar un carnet de identificación",
+    "source": "Anexo D 2.1 i)"
+  },
+  {
+    "id": 35,
+    "question": "Quiero darme de baja del servicio. ¿Con cuánta anticipación tengo que avisar?",
+    "evidence": "Responsabilidad de preaviso por parte del Usuario de dos (2) días",
+    "source": "Anexo D 2.1 c)"
+  },
+  {
+    "id": 36,
+    "question": "¿Cada cuánto tiempo se tiene que revisar el reglamento del usuario?",
+    "evidence": "no menor de una vez cada tres (3) años",
+    "source": "Anexo D 3.1"
+  },
+  {
+    "id": 37,
+    "question": "¿Cuál es la suspensión más larga que le pueden dar a un directivo de la empresa?",
+    "evidence": "en ningún caso será superior a treinta (30) días corridos",
+    "source": "Art. 106"
+  },
+  {
+    "id": 38,
+    "question": "¿Quiénes pueden usar la ley de defensa del consumidor para reclamar por el agua?",
+    "evidence": "sólo serán considerados Usuarios los pertenecientes a la categoría residencial y baldío",
+    "source": "Art. 59"
+  },
+  {
+    "id": 39,
+    "question": "¿Los vecinos podemos armar una asociación para defender nuestros derechos frente a la empresa?",
+    "evidence": "Organizar sus respectivas Asociaciones para la defensa de sus derechos",
+    "source": "Art. 60 k)"
+  },
+  {
+    "id": 40,
+    "question": "Si un incumplimiento de la empresa fue por fuerza mayor, ¿igual la sancionan?",
+    "evidence": "estarán exentos de toda sanción cuando sus causas o consecuencias hubieran sido denunciadas",
+    "source": "Art. 107"
+  },
+  {
+    "id": 41,
+    "question": "¿Cuánto cuesta hoy el metro cúbico de agua?",
+    "evidence": null,
+    "source": "Not in the regulation: it sets how tariffs are built, not their current values"
+  },
+  {
+    "id": 42,
+    "question": "¿Cuál es el número de WhatsApp para hacer reclamos?",
+    "evidence": null,
+    "source": "Not in the regulation"
+  },
+  {
+    "id": 43,
+    "question": "Se me cortó la luz en casa. ¿A quién llamo?",
+    "evidence": null,
+    "source": "Not in the regulation: electricity is another service"
+  },
+  {
+    "id": 44,
+    "question": "¿Puedo pagar la factura con Mercado Pago?",
+    "evidence": null,
+    "source": "Not in the regulation"
+  },
+  {
+    "id": 45,
+    "question": "¿En qué horario atienden las oficinas comerciales los sábados?",
+    "evidence": null,
+    "source": "Not in the regulation"
+  },
+  {
+    "id": 46,
+    "question": "¿Cómo pido la conexión de gas natural para mi casa?",
+    "evidence": null,
+    "source": "Not in the regulation: gas is another service"
+  },
+  {
+    "id": 47,
+    "question": "¿La empresa de agua también se encarga de recolectar la basura?",
+    "evidence": null,
+    "source": "Not in the regulation"
+  }
+]

@@ -4,3 +4,5 @@ dist
 coverage
 package-lock.json
 next-env.d.ts
+# Written by npm run eval
+api/eval/results.md

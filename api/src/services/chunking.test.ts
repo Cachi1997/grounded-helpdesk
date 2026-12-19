@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chunkText } from './chunking.js'
+import { chunkByArticle, chunkText } from './chunking.js'
 
 describe('chunkText', () => {
   it('returns an empty list when the text is empty', () => {
@@ -74,5 +74,96 @@ describe('chunkText', () => {
     expect(() =>
       chunkText('cualquier texto', { maxChars: 10, overlapChars: 15 }),
     ).toThrow()
+  })
+})
+
+describe('chunkByArticle', () => {
+  it('makes one chunk per article, heading included', () => {
+    const text = [
+      'ARTICULO 13º. — PRESION DE AGUA',
+      'Se medirá antes de la llave de paso.',
+      'ARTICULO 14º. — CAUDAL DE AGUA',
+      'El caudal será suficiente.',
+    ].join('\n')
+
+    expect(chunkByArticle(text).map((chunk) => chunk.content)).toEqual([
+      'ARTICULO 13º. — PRESION DE AGUA\nSe medirá antes de la llave de paso.',
+      'ARTICULO 14º. — CAUDAL DE AGUA\nEl caudal será suficiente.',
+    ])
+  })
+
+  it('recognizes the usual ways of writing an article heading', () => {
+    const text = [
+      'Artículo 5°.- La Concesionaria deberá informar.',
+      'Art. 122º.- CONTAMINACION HIDRICA',
+      'Texto.',
+      'ARTICULO 1º.',
+      'Texto.',
+    ].join('\n')
+
+    expect(chunkByArticle(text)).toHaveLength(3)
+  })
+
+  it('does not split where a sentence merely cites an article', () => {
+    const text = [
+      'ARTICULO 78º. — FACTURACION',
+      'Las facturas tendrán fuerza ejecutiva, según',
+      'Artículo 44 de la Ley Nº 13.577.',
+    ].join('\n')
+
+    expect(chunkByArticle(text)).toHaveLength(1)
+  })
+
+  it('keeps a chapter title with the first article under it', () => {
+    const text = [
+      'ARTICULO 57º. — OTRO',
+      'Texto.',
+      'CAPITULO VII: DERECHOS Y OBLIGACIONES DE LOS USUARIOS',
+      'ARTICULO 58º. — DERECHOS',
+      'Los usuarios tienen derechos.',
+    ].join('\n')
+
+    expect(chunkByArticle(text)[1].content).toBe(
+      'CAPITULO VII: DERECHOS Y OBLIGACIONES DE LOS USUARIOS\n' +
+        'ARTICULO 58º. — DERECHOS\nLos usuarios tienen derechos.',
+    )
+  })
+
+  it('splits a long article between paragraphs and repeats its heading', () => {
+    const text = [
+      'ARTICULO 81º. — CORTE',
+      'Primer párrafo del artículo.', // 28 characters
+      'Segundo párrafo del artículo.', // 29 characters
+    ].join('\n')
+
+    expect(
+      chunkByArticle(text, { maxChars: 55 }).map((chunk) => chunk.content),
+    ).toEqual([
+      'ARTICULO 81º. — CORTE\nPrimer párrafo del artículo.',
+      'ARTICULO 81º. — CORTE\nSegundo párrafo del artículo.',
+    ])
+  })
+
+  it('never makes a chunk longer than maxChars', () => {
+    const text = `ARTICULO 1º. — LARGO\n${'palabra '.repeat(100)}`
+
+    const chunks = chunkByArticle(text, { maxChars: 120 })
+
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) {
+      expect(chunk.content.length).toBeLessThanOrEqual(120)
+    }
+  })
+
+  it('cuts by size when the text has no headings', () => {
+    const text = 'Sin artículos. '.repeat(300)
+
+    expect(chunkByArticle(text)).toEqual(chunkText(text))
+  })
+
+  it('numbers the chunks in order', () => {
+    const text = 'ARTICULO 1º.\nUno.\nARTICULO 2º.\nDos.'
+
+    expect(chunkByArticle(text).map((chunk) => chunk.index)).toEqual([0, 1])
   })
 })

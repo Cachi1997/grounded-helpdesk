@@ -8,10 +8,14 @@ export interface SearchResult {
   distance: number
 }
 
+// How many chunks a search returns, closest first. Answers and triage use
+// these, after dropping the ones farther than MAX_DISTANCE (answering.ts).
+export const SEARCH_LIMIT = 5
+
 export async function searchChunks(
   voyage: EmbeddingProvider,
   question: string,
-  limit = 5,
+  limit = SEARCH_LIMIT,
 ): Promise<SearchResult[]> {
   const [vector] = await voyage.embed([question], 'query')
 

@@ -8,7 +8,7 @@ It grew out of work on a public-utility complaints system, where staff answer th
 
 ## What it does
 
-- **Ingests documents.** Regulations are uploaded as Word files (.docx) or pasted as text. Text is split into overlapping chunks and stored in PostgreSQL at once; the worker then turns each chunk into a vector with Voyage AI, in batches that respect Voyage's rate limit, and the document can be cited once every chunk has one.
+- **Ingests documents.** Regulations are uploaded as Word files (.docx) or pasted as text. Text is split into one chunk per article and stored in PostgreSQL at once; the worker then turns each chunk into a vector with Voyage AI, in batches that respect Voyage's rate limit, and the document can be cited once every chunk has one.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
 - **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
 - **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. The triage runs in a background worker, so the customer gets an answer at once and a failing model call is retried. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
@@ -126,7 +126,7 @@ flowchart LR
 | `api/src/routes/documents.ts`        | Adding documents: pasted text, or an uploaded Word file.           |
 | `api/src/routes/tickets.ts`          | Ticket routes, as a Fastify plugin that tests can mount alone.     |
 | `api/src/services/docx.ts`           | Extracts the text of a Word file, one table row per line.          |
-| `api/src/services/chunking.ts`       | Splits text into fixed-size, overlapping chunks.                   |
+| `api/src/services/chunking.ts`       | Splits a regulation into one chunk per article.                    |
 | `api/src/services/embeddings.ts`     | `EmbeddingProvider` interface and the Voyage implementation.       |
 | `api/src/services/documents.ts`      | Storing a document as chunks, listing documents, retrying.         |
 | `api/src/services/indexing-queue.ts` | Indexing pending documents in batches at a pace Voyage allows.     |
@@ -155,7 +155,7 @@ flowchart LR
 - **Model providers sit behind interfaces.** `EmbeddingProvider` and `TextGenerator` hide Voyage and Gemini from the rest of the code. Swapping in Amazon Bedrock or Claude means writing one new implementation, and tests pass in fakes the same way.
 - **Plain SQL instead of an ORM.** ORM support for the `vector` type is uneven, and the queries are the core of the project, so they stay visible. Schema changes go through versioned migrations.
 - **No approximate index yet.** HNSW and IVFFlat trade accuracy for speed. With a few thousand chunks an exact scan takes milliseconds, so there is nothing to gain yet. The index comes when the data volume justifies it.
-- **Fixed-size chunks as a baseline.** 2,000 characters with a 200-character overlap, so text cut at a boundary is repeated at the start of the next chunk and short sentences stay intact. Splitting by article is planned, since regulations have that structure built in.
+- **One chunk per article, chosen by measuring.** The first version cut every 2,000 characters with a 200-character overlap. On a real regulation that left no chunk starting at an article heading, and one starting mid-word, so an article's title and its text often ended up in different chunks. Now each article is one chunk, title included; a chapter title stays with its first article, a long article is split between paragraphs with its heading repeated on every piece, and text without headings is still cut by size. On the evaluation below, the chunk with the answer came first for 75% of the questions instead of 57%, and the text sent to the model dropped by 30%.
 - **The prompt is the guardrail.** The model is told to answer only from the supplied fragments, to cite them, and to say so when the answer is missing. If retrieval returns nothing, the model gets no fragments and is only asked to tell the user, in their language, that nothing was found.
 - **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
 - **A document is indexed in the background, a batch at a time.** Voyage's free tier allows 10,000 tokens per minute, and an 80-page regulation is about 65,000. Sent in one request, it was rejected with a 429 (we tried). Now the upload only splits the text and stores the chunks without vectors, and answers at once. The worker sends the chunks to Voyage in batches that fit the pace, `VOYAGE_TOKENS_PER_MINUTE` (8,000 by default, leaving room for questions and triage, which also call Voyage), so that regulation takes about 8 minutes while the agent keeps working. With a paid Voyage account the same variable goes up and it takes seconds.
@@ -252,6 +252,26 @@ Adding a document answers `201` once it is stored; the worker indexes it afterwa
 
 Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `closed`. A closed ticket can be reopened, back to `awaiting_review`; an approved one cannot, since its reply may already have reached the customer. A ticket stays in `pending_triage` while the worker retries; after the last failed attempt it goes to `triage_failed`, and "Retry triage" puts it back.
 
+## Retrieval evaluation
+
+```bash
+npm run eval -w api
+```
+
+Measures whether search finds the passage that answers a question, so a change to chunking or to the threshold is judged by numbers rather than by trying a couple of questions. The corpus is a real regulation, the Marco Regulatorio for drinking water and sewers of the Buenos Aires area (Ley 26.221, Anexo 2, 220,000 characters; source and license in [api/eval/README.md](api/eval/README.md)). [api/eval/questions.json](api/eval/questions.json) holds 47 questions worded the way a resident would ask them: 40 with the exact quote of the regulation that answers them, and 7 the regulation does not answer.
+
+The script runs in memory with the app's model, distance, top 5 and threshold, without touching the database. Vectors are cached on disk, so only the first run of a chunking strategy calls Voyage. The full report, question by question, is in [api/eval/results.md](api/eval/results.md).
+
+| Chunking          | Chunks | Answer ranked 1st | Answer in top 5 | Answer reaches the model | Unanswerable questions left with no chunks | Text sent per question |
+| ----------------- | -----: | ----------------: | --------------: | -----------------------: | -----------------------------------------: | ---------------------: |
+| Every 2,000 chars |    122 |               57% |             93% |                      85% |                                        14% |            8,200 chars |
+| By article        |    222 |               75% |             95% |                      93% |                                        14% |            5,700 chars |
+
+What the numbers show:
+
+- **Splitting by article was worth it**: the answer ranks first far more often, and the model gets less, more relevant text.
+- **The threshold does not catch questions the regulation does not answer.** On a long regulation about water, every question about water lands close to something: the closest chunk scored 0.35–0.61 for answerable questions and 0.49–0.61 for unanswerable ones. No distance separates them, so "it is not in the documents" depends on the prompt's instruction to the model, not on the threshold.
+
 ## Tests
 
 ```bash
@@ -278,8 +298,9 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
 - The web app repeats the API's response types instead of sharing them from a common package, so both must be updated together.
-- The relevance threshold was calibrated on a small demo set. It should be recalibrated against a larger set of real questions with known answers.
-- The text of each document is kept, but re-indexing it with another chunk size has no button or endpoint yet.
+- The relevance threshold does not filter out questions the documents do not answer (see [Retrieval evaluation](#retrieval-evaluation)); the model's instructions do that. A reranker, which scores each chunk against the question, could separate them better.
+- The evaluation measures search only, not the answers Gemini writes from it.
+- The text of each document is kept, but re-indexing it has no button or endpoint yet, so documents uploaded before the switch to article chunks keep their old chunks until uploaded again.
 - Questions and complaint triage also call Voyage but do not reserve the shared budget; they rely on the room `VOYAGE_TOKENS_PER_MINUTE` leaves below the real limit. A burst of questions during indexing can still go over it: the question then fails and has to be asked again, and an indexing batch that gets a 429 is retried.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 

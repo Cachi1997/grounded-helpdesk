@@ -83,9 +83,14 @@ describe('POST /documents/upload', () => {
     ])
 
     // Indexing is the worker's job; the text is already split into chunks,
-    // and the table rows reach them whole, so they can be cited.
-    const chunks = await pool.query('SELECT content FROM chunks')
-    expect(chunks.rows[0].content).toContain('Facturación | 10 días hábiles')
+    // one per article, and the table rows reach them whole, so they can be
+    // cited.
+    const chunks = await pool.query(
+      'SELECT content FROM chunks ORDER BY chunk_index',
+    )
+    expect(chunks.rows.map((row) => row.content)).toContainEqual(
+      expect.stringContaining('Facturación | 10 días hábiles'),
+    )
   })
 
   it('uses the title typed in the form over the file name', async () => {
@@ -204,7 +209,8 @@ describe('GET /documents', () => {
       {
         title: 'Reglamento',
         status: 'pending',
-        chunkCount: 1,
+        // The title, then one chunk per article.
+        chunkCount: 4,
         indexedChunks: 0,
       },
     ])

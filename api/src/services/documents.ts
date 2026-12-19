@@ -6,7 +6,7 @@
 // 'ready', so a half-indexed document never shows up in answers.
 
 import { pool } from '../db.js'
-import { chunkText } from './chunking.js'
+import { chunkByArticle } from './chunking.js'
 
 export type DocumentStatus = 'pending' | 'ready' | 'failed'
 
@@ -62,7 +62,9 @@ export async function createDocument(
   // What the text came from: pasted text or an uploaded file.
   mimeType = 'text/plain',
 ): Promise<Document> {
-  const chunks = chunkText(text)
+  // One chunk per article when the text has article headings (measured in
+  // api/eval/results.md), cut by size when it has none.
+  const chunks = chunkByArticle(text)
 
   // The document and its chunks are saved together or not at all. A
   // transaction needs every statement on the same connection, so we take one

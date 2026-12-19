@@ -1,3 +1,5 @@
 .env
 node_modules/
 dist/
+# Voyage vectors cached by npm run eval
+api/eval/.cache/
