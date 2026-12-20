@@ -28,7 +28,7 @@ import { processNextTicket } from './services/triage-queue.js'
 // at most this long before its triage starts.
 const POLL_INTERVAL_MS = 2000
 
-const { voyage, generator } = createProviders()
+const { voyage, generator, reranker } = createProviders()
 
 // How many tokens per minute to send to Voyage when indexing documents. See
 // DEFAULT_TOKENS_PER_MINUTE for why the default is what it is.
@@ -87,7 +87,7 @@ log('info', 'worker started', { tokensPerMinute })
 
 while (!stopping.signal.aborted) {
   try {
-    const ticket = await processNextTicket(voyage, generator)
+    const ticket = await processNextTicket(voyage, generator, reranker)
     if (!ticket) {
       const step = await processNextDocument(voyage, { tokensPerMinute })
       if (step) logIndexing(step)

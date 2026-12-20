@@ -18,6 +18,21 @@ export function cosineDistance(a: number[], b: number[]): number {
 export interface Retrieved {
   content: string
   distance: number
+  // The reranker's score, when one reordered the results.
+  relevance?: number
+}
+
+// Reorders retrieved chunks by the reranker's scores, highest first, and
+// keeps the best `limit`.
+export function byRelevance(
+  retrieved: Retrieved[],
+  scores: number[],
+  limit: number,
+): Retrieved[] {
+  return retrieved
+    .map((r, i) => ({ ...r, relevance: scores[i] }))
+    .sort((a, b) => b.relevance - a.relevance)
+    .slice(0, limit)
 }
 
 // The chunks closest to the question, closest first, the way searchChunks()
@@ -67,15 +82,19 @@ export interface QuestionResult {
   keptChunks: number
   keptChars: number
   closestDistance: number
+  // The best reranker score, when there was a reranker.
+  topRelevance: number | null
 }
 
+// `keep` is the relevance filter the app applies before building the
+// prompt: a maximum distance, or a minimum reranker score.
 export function scoreQuestion(
   id: number,
   evidence: string | null,
   retrieved: Retrieved[],
-  maxDistance: number,
+  keep: (r: Retrieved) => boolean,
 ): QuestionResult {
-  const kept = retrieved.filter((r) => r.distance <= maxDistance)
+  const kept = retrieved.filter(keep)
   return {
     id,
     answerable: evidence !== null,
@@ -83,7 +102,8 @@ export function scoreQuestion(
     keptEvidence: evidence !== null && rankOf(evidence, kept) !== null,
     keptChunks: kept.length,
     keptChars: kept.reduce((sum, r) => sum + r.content.length, 0),
-    closestDistance: retrieved[0]?.distance ?? Infinity,
+    closestDistance: Math.min(...retrieved.map((r) => r.distance)),
+    topRelevance: retrieved[0]?.relevance ?? null,
   }
 }
 

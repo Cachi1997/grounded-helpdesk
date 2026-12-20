@@ -6,6 +6,7 @@ import {
   createGeminiTextGenerator,
   type TextGenerator,
 } from './services/generation.js'
+import { createVoyageReranker, type Reranker } from './services/reranking.js'
 
 // The real Voyage and Gemini clients, built from the API keys in the
 // environment. Shared by the API (index.ts) and the worker (worker.ts), so
@@ -13,6 +14,7 @@ import {
 export function createProviders(): {
   voyage: EmbeddingProvider
   generator: TextGenerator
+  reranker: Reranker
 } {
   const voyageKey = process.env.VOYAGE_API_KEY
   if (!voyageKey) {
@@ -25,5 +27,6 @@ export function createProviders(): {
   return {
     voyage: createVoyageEmbeddingProvider(voyageKey),
     generator: createGeminiTextGenerator(geminiKey),
+    reranker: createVoyageReranker(voyageKey),
   }
 }

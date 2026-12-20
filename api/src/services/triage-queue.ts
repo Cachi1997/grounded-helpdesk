@@ -6,10 +6,10 @@
 // leaves it 'awaiting_review' or schedules another attempt.
 
 import { pool } from '../db.js'
-import { MAX_DISTANCE } from './answering.js'
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
-import { searchChunks } from './retrieval.js'
+import type { Reranker } from './reranking.js'
+import { findRelevantChunks } from './retrieval.js'
 import { LOCK_MINUTES, MAX_ATTEMPTS, RETRY_DELAYS_MINUTES } from './queue.js'
 import { getTicket, type Ticket } from './tickets.js'
 import {
@@ -55,10 +55,13 @@ async function triage(
   voyage: EmbeddingProvider,
   generator: TextGenerator,
   ticket: Ticket,
+  reranker?: Reranker,
 ): Promise<void> {
-  const chunks = (
-    await searchChunks(voyage, `${ticket.subject}\n${ticket.body}`)
-  ).filter((chunk) => chunk.distance <= MAX_DISTANCE)
+  const chunks = await findRelevantChunks(
+    voyage,
+    `${ticket.subject}\n${ticket.body}`,
+    reranker,
+  )
   const response = await generator.generate(
     buildTriagePrompt(ticket.subject, ticket.body, chunks),
   )
@@ -134,12 +137,13 @@ async function scheduleRetry(ticket: Ticket, error: unknown): Promise<void> {
 export async function processNextTicket(
   voyage: EmbeddingProvider,
   generator: TextGenerator,
+  reranker?: Reranker,
 ): Promise<Ticket | null> {
   const ticket = await claimNextTicket()
   if (!ticket) return null
 
   try {
-    await triage(voyage, generator, ticket)
+    await triage(voyage, generator, ticket, reranker)
   } catch (error) {
     await scheduleRetry(ticket, error)
   }

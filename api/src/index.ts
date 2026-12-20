@@ -11,7 +11,7 @@ const fastify = Fastify({
   logger: true,
 })
 
-const { voyage, generator } = createProviders()
+const { voyage, generator, reranker } = createProviders()
 
 // From here on every route requires a logged-in agent, except the ones marked
 // { public: true }.
@@ -60,7 +60,7 @@ fastify.post<{ Body: { question: string } }>(
   },
   async (req) => {
     const { question } = req.body
-    return answerQuestion(voyage, generator, question)
+    return answerQuestion(voyage, generator, question, reranker)
   },
 )
 

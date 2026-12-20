@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  byRelevance,
   closest,
   cosineDistance,
   rankOf,
@@ -30,6 +31,21 @@ describe('closest', () => {
   })
 })
 
+describe('byRelevance', () => {
+  it('reorders by the reranker score and keeps the best ones', () => {
+    const retrieved = [
+      { content: 'closest', distance: 0.3 },
+      { content: 'second', distance: 0.4 },
+      { content: 'third', distance: 0.5 },
+    ]
+
+    expect(byRelevance(retrieved, [0.2, 0.9, 0.5], 2)).toEqual([
+      { content: 'second', distance: 0.4, relevance: 0.9 },
+      { content: 'third', distance: 0.5, relevance: 0.5 },
+    ])
+  })
+})
+
 describe('rankOf', () => {
   const retrieved = [
     { content: 'ARTÍCULO 1. Otra cosa.', distance: 0.3 },
@@ -55,7 +71,7 @@ describe('scoreQuestion and summarize', () => {
         1,
         'plazo de 48 horas',
         [{ content: 'un plazo de 48 horas', distance: 0.4 }],
-        0.6,
+        (r) => r.distance <= 0.6,
       ),
       // Found second, but too far to pass the threshold.
       scoreQuestion(
@@ -65,10 +81,15 @@ describe('scoreQuestion and summarize', () => {
           { content: 'otra cosa', distance: 0.5 },
           { content: 'cada tres (3) años', distance: 0.7 },
         ],
-        0.6,
+        (r) => r.distance <= 0.6,
       ),
       // Not in the regulation, and nothing passed the threshold: correct.
-      scoreQuestion(3, null, [{ content: 'algo', distance: 0.8 }], 0.6),
+      scoreQuestion(
+        3,
+        null,
+        [{ content: 'algo', distance: 0.8 }],
+        (r) => r.distance <= 0.6,
+      ),
     ]
 
     expect(summarize(results)).toEqual({

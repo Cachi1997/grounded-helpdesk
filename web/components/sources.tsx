@@ -23,7 +23,9 @@ export function Sources({ sources }: { sources: Source[] }) {
                 {source.content.slice(0, 120)}
               </span>
               <span className="ml-auto shrink-0 font-mono text-xs text-slate-400">
-                distance {source.distance.toFixed(2)}
+                {source.relevance === undefined
+                  ? `distance ${source.distance.toFixed(2)}`
+                  : `relevance ${source.relevance.toFixed(2)}`}
               </span>
             </summary>
             <p className="border-t border-slate-100 px-3 py-2 text-sm whitespace-pre-wrap text-slate-700">

@@ -1,19 +1,12 @@
 import type { EmbeddingProvider } from './embeddings.js'
 import type { TextGenerator } from './generation.js'
-import { searchChunks, type SearchResult } from './retrieval.js'
+import type { Reranker } from './reranking.js'
+import { findRelevantChunks, type SearchResult } from './retrieval.js'
 
 export interface Answer {
   answer: string
   sources: SearchResult[]
 }
-
-// Chunks farther than this from the question are dropped before building the
-// prompt. Calibrated on the demo documents: matching chunks scored 0.30-0.53
-// and unrelated ones 0.62-0.83, for questions in Spanish and in English.
-// It leans high on purpose: an unrelated chunk that slips through is still
-// caught by the prompt, while a relevant chunk that gets dropped turns a real
-// answer into "not found".
-export const MAX_DISTANCE = 0.6
 
 export function buildAnswerPrompt(
   question: string,
@@ -55,10 +48,9 @@ export async function answerQuestion(
   voyage: EmbeddingProvider,
   generator: TextGenerator,
   question: string,
+  reranker?: Reranker,
 ): Promise<Answer> {
-  const chunks = (await searchChunks(voyage, question)).filter(
-    (chunk) => chunk.distance <= MAX_DISTANCE,
-  )
+  const chunks = await findRelevantChunks(voyage, question, reranker)
 
   if (chunks.length === 0) {
     const answer = await generator.generate(buildNotFoundPrompt(question))

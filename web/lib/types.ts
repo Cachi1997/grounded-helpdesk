@@ -38,6 +38,9 @@ export interface Source {
   documentId: string
   chunkIndex: number
   distance: number
+  // The reranker's score, 0 to 1. Missing on answers and drafts made before
+  // the reranker, or when it failed and distance was used instead.
+  relevance?: number
 }
 
 export interface Ticket {

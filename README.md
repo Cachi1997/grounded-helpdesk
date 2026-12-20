@@ -10,7 +10,7 @@ It grew out of work on a public-utility complaints system, where staff answer th
 
 - **Ingests documents.** Regulations are uploaded as Word files (.docx) or pasted as text. Text is split into one chunk per article and stored in PostgreSQL at once; the worker then turns each chunk into a vector with Voyage AI, in batches that respect Voyage's rate limit, and the document can be cited once every chunk has one.
 - **Searches by meaning, not keywords.** A question about _"cutting the water"_ finds a rule about _"interruption of supply"_ even when they share no words.
-- **Answers from the sources only.** The closest chunks are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
+- **Answers from the sources only.** Vector search finds the 10 closest chunks, a reranker reads each one with the question and scores it, and the best ones are sent to Gemini with instructions to answer only from them, cite them, and say so when the answer is not there. Every response includes the chunks it was based on.
 - **Triages complaints for human review.** Each complaint gets a category, a priority computed by fixed rules from facts the model reads in the complaint, and a draft reply grounded in the regulations. The triage runs in a background worker, so the customer gets an answer at once and a failing model call is retried. Drafts wait in a queue, most urgent first, until an agent approves them as is or edited. Complaints that need no answer are closed with a reason, and can be reopened.
 - **A web app for agents.** A review queue, a ticket screen that shows the facts and the rule behind each priority next to the AI-suggested reply, a page to ask the regulations, and a page to upload documents. A separate "customer demo" form stands in for the public portal where customers would submit complaints and only see approved replies.
 - **Agents log in; customers do not.** Every API route requires an agent's session except submitting a complaint, and each approval, closure and priority change records which agent made it.
@@ -95,8 +95,9 @@ flowchart LR
 
     subgraph query ["Query · every question"]
         Q["POST /ask"] --> E["Embed question<br/>Voyage · input_type=query"]
-        E --> F["Rank chunks by<br/>cosine distance"]
-        F --> G["Build grounded prompt"]
+        E --> F["10 closest chunks<br/>by cosine distance"]
+        F --> RR["Reranker scores each<br/>against the question"]
+        RR --> G["Build grounded prompt<br/>from the best 5"]
         G --> H["Gemini"]
         H --> R["Answer + sources"]
     end
@@ -104,7 +105,7 @@ flowchart LR
     subgraph triage ["Triage · every complaint, in the worker"]
         T["POST /tickets"] --> S["Store as<br/>pending_triage"]
         S --> W["Worker claims it<br/>SKIP LOCKED"]
-        W --> TR["Retrieve related<br/>regulation chunks"]
+        W --> TR["Retrieve and rerank<br/>regulation chunks"]
         TR --> TG["Gemini: category,<br/>facts, reason, draft"]
         TG --> V["Validate output"]
         V --> P["Priority rules<br/>in code"]
@@ -130,7 +131,9 @@ flowchart LR
 | `api/src/services/embeddings.ts`     | `EmbeddingProvider` interface and the Voyage implementation.       |
 | `api/src/services/documents.ts`      | Storing a document as chunks, listing documents, retrying.         |
 | `api/src/services/indexing-queue.ts` | Indexing pending documents in batches at a pace Voyage allows.     |
-| `api/src/services/retrieval.ts`      | Embed a question and rank stored chunks by distance.               |
+| `api/src/services/retrieval.ts`      | Embed a question, find the closest chunks, keep the relevant ones. |
+| `api/src/services/reranking.ts`      | `Reranker` interface and the Voyage implementation.                |
+| `api/src/services/voyage.ts`         | Requests to Voyage's API and its error messages.                   |
 | `api/src/services/generation.ts`     | `TextGenerator` interface and the Gemini implementation.           |
 | `api/src/services/answering.ts`      | Retrieval + grounded prompt + generation.                          |
 | `api/src/services/triage.ts`         | Triage prompt, allowed categories and priorities, output parsing.  |
@@ -157,7 +160,10 @@ flowchart LR
 - **No approximate index yet.** HNSW and IVFFlat trade accuracy for speed. With a few thousand chunks an exact scan takes milliseconds, so there is nothing to gain yet. The index comes when the data volume justifies it.
 - **One chunk per article, chosen by measuring.** The first version cut every 2,000 characters with a 200-character overlap. On a real regulation that left no chunk starting at an article heading, and one starting mid-word, so an article's title and its text often ended up in different chunks. Now each article is one chunk, title included; a chapter title stays with its first article, a long article is split between paragraphs with its heading repeated on every piece, and text without headings is still cut by size. On the evaluation below, the chunk with the answer came first for 75% of the questions instead of 57%, and the text sent to the model dropped by 30%.
 - **The prompt is the guardrail.** The model is told to answer only from the supplied fragments, to cite them, and to say so when the answer is missing. If retrieval returns nothing, the model gets no fragments and is only asked to tell the user, in their language, that nothing was found.
-- **A relevance threshold, calibrated on real distances.** Chunks farther than 0.6 from the question are dropped before the prompt is built. On the demo documents, matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83, in both Spanish and English. The value leans high on purpose: an unrelated chunk that slips through is still caught by the prompt, while a relevant chunk that gets dropped turns a real answer into "not found".
+- **A reranker decides what reaches the model, because distance could not.** A vector is made from the question alone and another from the chunk alone, so "¿recolectan la basura?" lands close to an article on "residuos peligrosos". On the evaluation, distance could not tell answerable questions from the rest (their closest chunks scored 0.35–0.61 and 0.49–0.61). Voyage's `rerank-3` reads the question and each chunk together: the chunk with the answer scored 0.62–0.94, and the best chunk for questions the regulation does not answer 0.39–0.61. It only reorders the 10 closest chunks, since reading every chunk for every question would be slow; the answer was always among those 10.
+- **The minimum score leans low on purpose.** Chunks scoring under 0.5 are dropped. A minimum of 0.6 would reject more unanswerable questions on the evaluation, but the lowest real answer scored 0.62, too close for questions worded in ways the set does not cover. An unrelated chunk that slips through is still caught by the prompt's instruction; a dropped answer is lost.
+- **If the reranker fails, the question does not.** On Voyage's free tier a reranker request (about 3,000 tokens) can hit the rate limit when questions come close together. The chunks are then filtered by distance (0.6), as before the reranker, and a warning is logged. Without a reranker, the 0.6 distance threshold is the whole filter; it was calibrated on the demo documents, where matching chunks scored 0.30–0.53 and unrelated ones 0.62–0.83.
+- **`rerank-3` over `rerank-3-lite`.** Both ranked the answer first for 98% of the questions. At higher minimum scores `rerank-3` kept every answer longer (at 0.55, `lite` already lost one), so its scores leave more margin.
 - **A document is indexed in the background, a batch at a time.** Voyage's free tier allows 10,000 tokens per minute, and an 80-page regulation is about 65,000. Sent in one request, it was rejected with a 429 (we tried). Now the upload only splits the text and stores the chunks without vectors, and answers at once. The worker sends the chunks to Voyage in batches that fit the pace, `VOYAGE_TOKENS_PER_MINUTE` (8,000 by default, leaving room for questions and triage, which also call Voyage), so that regulation takes about 8 minutes while the agent keeps working. With a paid Voyage account the same variable goes up and it takes seconds.
 - **One pace for every worker, kept in the database.** Before each batch, a worker reserves Voyage with a single conditional update of a `rate_limits` row: it pushes `available_at` forward by the time the batch takes at the configured pace, only if that time has already passed. Two workers cannot both reserve the same moment, so running more workers does not break the limit (a test starts four at once and only one batch goes out). A worker that finds Voyage busy schedules the document for when it is free, without counting it as a failure, and triages complaints meanwhile; complaints always go first.
 - **Progress survives failures, and half a document is never cited.** Chunks without a vector are the work left, so a failed batch is retried after 1, 5 and 15 minutes from where it stopped, not from the start. The last batch and the `ready` status are saved in one transaction, and search only reads documents marked `ready`. The full text is kept too, so a document can be indexed again without uploading it.
@@ -258,19 +264,22 @@ Ticket statuses: `pending_triage` → `awaiting_review` → `approved` or `close
 npm run eval -w api
 ```
 
-Measures whether search finds the passage that answers a question, so a change to chunking or to the threshold is judged by numbers rather than by trying a couple of questions. The corpus is a real regulation, the Marco Regulatorio for drinking water and sewers of the Buenos Aires area (Ley 26.221, Anexo 2, 220,000 characters; source and license in [api/eval/README.md](api/eval/README.md)). [api/eval/questions.json](api/eval/questions.json) holds 47 questions worded the way a resident would ask them: 40 with the exact quote of the regulation that answers them, and 7 the regulation does not answer.
+Measures whether search finds the passage that answers a question, so a change to chunking, ranking or the threshold is judged by numbers rather than by trying a couple of questions. The corpus is a real regulation, the Marco Regulatorio for drinking water and sewers of the Buenos Aires area (Ley 26.221, Anexo 2, 220,000 characters; source and license in [api/eval/README.md](api/eval/README.md)). [api/eval/questions.json](api/eval/questions.json) holds 47 questions worded the way a resident would ask them: 40 with the exact quote of the regulation that answers them, and 7 the regulation does not answer.
 
-The script runs in memory with the app's model, distance, top 5 and threshold, without touching the database. Vectors are cached on disk, so only the first run of a chunking strategy calls Voyage. The full report, question by question, is in [api/eval/results.md](api/eval/results.md).
+The script runs in memory with the app's model, distance, top 5, reranker and thresholds, without touching the database. Vectors and reranker scores are cached on disk, so only the first run of a strategy calls Voyage. For each reranker it also prints what every minimum score from 0.30 to 0.80 would do, which is where 0.5 came from. The full report, question by question, is in [api/eval/results.md](api/eval/results.md).
 
-| Chunking          | Chunks | Answer ranked 1st | Answer in top 5 | Answer reaches the model | Unanswerable questions left with no chunks | Text sent per question |
-| ----------------- | -----: | ----------------: | --------------: | -----------------------: | -----------------------------------------: | ---------------------: |
-| Every 2,000 chars |    122 |               57% |             93% |                      85% |                                        14% |            8,200 chars |
-| By article        |    222 |               75% |             95% |                      93% |                                        14% |            5,700 chars |
+| Search                          | Answer ranked 1st | Answer in top 5 | Answer reaches the model | Unanswerable questions left with no chunks | Text sent per question |
+| ------------------------------- | ----------------: | --------------: | -----------------------: | -----------------------------------------: | ---------------------: |
+| Chunks of 2,000 chars, distance |               57% |             93% |                      85% |                                        14% |            8,200 chars |
+| One chunk per article, distance |               75% |             95% |                      93% |                                        14% |            5,700 chars |
+| Per article + `rerank-3`        |               98% |            100% |                     100% |                                        43% |            5,200 chars |
 
 What the numbers show:
 
 - **Splitting by article was worth it**: the answer ranks first far more often, and the model gets less, more relevant text.
-- **The threshold does not catch questions the regulation does not answer.** On a long regulation about water, every question about water lands close to something: the closest chunk scored 0.35–0.61 for answerable questions and 0.49–0.61 for unanswerable ones. No distance separates them, so "it is not in the documents" depends on the prompt's instruction to the model, not on the threshold.
+- **Distance alone cannot tell when the answer is missing.** On a long regulation about water, every question about water lands close to something: the closest chunk scored 0.35–0.61 for answerable questions and 0.49–0.61 for unanswerable ones.
+- **The reranker fixed the order and separates the two.** The answer comes first in 39 of 40 questions, and scores leave a gap between answerable and unanswerable questions that distances did not. With the minimum at 0.5, three of the seven unanswerable questions get no chunks at all; the prompt's instruction handles the rest.
+- **47 questions is a small set.** It is enough to compare strategies on the same questions, not to promise these percentages on other documents.
 
 ## Tests
 
@@ -279,9 +288,9 @@ npm run migrate:test -w api   # creates the tables in the test database
 npm test -w api
 ```
 
-- **Unit tests** for chunking, for reading Word files (reading order, table rows, headers and footers left out, empty and fake files rejected), for the priority rules (one case per rule), and for parsing model output: malformed JSON, invented categories, facts given as text and missing fields are all rejected.
+- **Unit tests** for chunking, for reading Word files (reading order, table rows, headers and footers left out, empty and fake files rejected), for the priority rules (one case per rule), for parsing model output (malformed JSON, invented categories, facts given as text and missing fields are all rejected), for the Voyage reranker client with `fetch` replaced, and for the evaluation's metrics.
 - **Queue tests** for the worker's steps: retries after 1, 5 and 15 minutes and then giving up, skipping a ticket another worker holds until its lease expires, and four claims at the same moment never getting the same ticket. For documents: batches sized to the pace, Voyage reserved for exactly as long as a batch takes, four workers at once sending a single batch, a failed batch resuming where it stopped, and a document staying out of search until its last chunk is indexed.
-- **Integration tests** for storing documents, search, answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
+- **Integration tests** for storing documents, search (including a reranker that reorders chunks, drops low scores, sees beyond the closest five, and fails over to distance), answering and tickets, run against a real PostgreSQL test database with fake model providers. The database is real on purpose: checks such as pgvector rejecting a vector of the wrong size, the ordering of the distance operator, or the conditional update that prevents double approval cannot be faked meaningfully. The providers are fake so tests run offline, for free, in milliseconds.
 - **Route tests** mount the routes on their own with the same login hook as the real app and send requests in memory with Fastify's `inject()`, checking validation, 401, 404 and 409 responses. Uploads are sent as real multipart forms, including files that are too large, `.doc` and renamed files.
 
 The test database (`copilot_test`) is separate from the development one, so running the suite never deletes your data. Docker must be running.
@@ -298,10 +307,11 @@ The test database (`copilot_test`) is separate from the development one, so runn
 - Categories and priority rules are written for a public utility. Other domains would need them configurable.
 - Approving a reply records it but does not send it to the customer.
 - The web app repeats the API's response types instead of sharing them from a common package, so both must be updated together.
-- The relevance threshold does not filter out questions the documents do not answer (see [Retrieval evaluation](#retrieval-evaluation)); the model's instructions do that. A reranker, which scores each chunk against the question, could separate them better.
+- The reranker's minimum score rejects only some of the questions the documents do not answer (see [Retrieval evaluation](#retrieval-evaluation)); the model's instructions handle the rest.
+- On Voyage's free tier the reranker takes about three questions a minute. Beyond that, questions fall back to the distance filter until the limit resets.
 - The evaluation measures search only, not the answers Gemini writes from it.
 - The text of each document is kept, but re-indexing it has no button or endpoint yet, so documents uploaded before the switch to article chunks keep their old chunks until uploaded again.
-- Questions and complaint triage also call Voyage but do not reserve the shared budget; they rely on the room `VOYAGE_TOKENS_PER_MINUTE` leaves below the real limit. A burst of questions during indexing can still go over it: the question then fails and has to be asked again, and an indexing batch that gets a 429 is retried.
+- Questions and complaint triage also call Voyage (embeddings and the reranker) but do not reserve the shared budget; they rely on the room `VOYAGE_TOKENS_PER_MINUTE` leaves below the real limit. A burst of questions during indexing can still go over it: the question then fails and has to be asked again, and an indexing batch that gets a 429 is retried.
 - On Gemini's free tier, Google may use prompts to improve its products. Do not send confidential documents with a free-tier key.
 
 ## Tech stack
