@@ -2,9 +2,13 @@
 
 [![CI](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml/badge.svg)](https://github.com/Cachi1997/grounded-helpdesk/actions/workflows/ci.yml)
 
-AI helpdesk that answers questions from your own regulations, citing the exact fragment each answer comes from, and triages incoming complaints: it classifies and prioritizes them and drafts a reply for a human to approve.
+- **What:** an AI helpdesk for public utilities. It answers questions from the organization's own regulations, citing the exact article each answer comes from.
+- **Complaints:** each one is classified and prioritized, and gets a draft reply grounded in the regulations. A human agent reviews and approves every reply.
+- **Measured:** on 47 questions about a real water regulation, the article with the answer ranks first 98% of the time, up from 57%, after splitting by article and adding a reranker ([evaluation](#retrieval-evaluation)).
+- **Built to run:** a background worker with retries and rate limiting, 162 tests against a real PostgreSQL, CI, and Docker Compose.
+- **Why:** it grew out of work on a public-utility complaints system, where staff search long regulations for the same answers every day.
 
-It grew out of work on a public-utility complaints system, where staff answer the same questions again and again by searching long regulations, and every answer has to be backed by the rule it comes from.
+![A resident writes a complaint; in the review queue it has a category, a priority and a draft reply citing the regulation; an agent opens a cited fragment and can edit or approve the reply](docs/demo.gif)
 
 ## What it does
 
